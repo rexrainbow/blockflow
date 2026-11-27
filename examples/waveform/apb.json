@@ -1,0 +1,161 @@
+{
+  "format": "blockflow-waveform",
+  "version": 1,
+  "title": "APB write, then read with one wait state (100 MHz PCLK)",
+  "timescale": "ns",
+  "grid": {
+    "ticksPerBit": 10,
+    "offset": 5,
+    "label": "T"
+  },
+  "length": 90,
+  "signals": [
+    {
+      "id": "pclk",
+      "label": "PCLK",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [5, 1],
+        [10, 0],
+        [15, 1],
+        [20, 0],
+        [25, 1],
+        [30, 0],
+        [35, 1],
+        [40, 0],
+        [45, 1],
+        [50, 0],
+        [55, 1],
+        [60, 0],
+        [65, 1],
+        [70, 0],
+        [75, 1],
+        [80, 0],
+        [85, 1]
+      ]
+    },
+    {
+      "id": "psel",
+      "label": "PSEL",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [15, 1, "write_setup"],
+        [35, 0],
+        [45, 1, "read_setup"],
+        [75, 0]
+      ]
+    },
+    {
+      "id": "penable",
+      "label": "PENABLE",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [25, 1, "write_access"],
+        [35, 0, "write_done"],
+        [55, 1, "read_access"],
+        [75, 0, "read_done"]
+      ]
+    },
+    {
+      "id": "pready",
+      "label": "PREADY",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [25, 1, "write_ready"],
+        [35, 0],
+        [65, 1, "read_ready"],
+        [75, 0]
+      ]
+    },
+    {
+      "id": "paddr",
+      "label": "PADDR",
+      "width": 32,
+      "changes": [
+        [0, "x"],
+        [15, "Addr 1"],
+        [35, "x"],
+        [45, "Addr 2"],
+        [75, "x"]
+      ]
+    },
+    {
+      "id": "pwrite",
+      "label": "PWRITE",
+      "width": 1,
+      "changes": [
+        [0, "x"],
+        [15, 1],
+        [35, "x"],
+        [45, 0],
+        [75, "x"]
+      ]
+    },
+    {
+      "id": "pwdata",
+      "label": "PWDATA",
+      "width": 32,
+      "changes": [
+        [0, "x"],
+        [15, "Data 1"],
+        [35, "x"]
+      ]
+    },
+    {
+      "id": "prdata",
+      "label": "PRDATA",
+      "width": 32,
+      "changes": [
+        [0, "x"],
+        [65, "Data 2"],
+        [75, "x"]
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "write_setup",
+      "to": "write_access",
+      "label": "setup → access",
+      "delay": 10,
+      "locked": true
+    },
+    {
+      "from": "write_ready",
+      "to": "write_done",
+      "label": "transfer done",
+      "delay": 10,
+      "locked": true
+    },
+    {
+      "from": "read_access",
+      "to": "read_ready",
+      "label": "wait state"
+    },
+    {
+      "from": "read_ready",
+      "to": "read_done",
+      "label": "data sampled",
+      "delay": 10,
+      "locked": true
+    }
+  ],
+  "markers": [
+    {
+      "id": "write",
+      "from": 15,
+      "to": 35,
+      "label": "Write Addr 1"
+    },
+    {
+      "id": "read",
+      "from": 45,
+      "to": 75,
+      "label": "Read Addr 2"
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+{
+  "format": "blockflow-waveform",
+  "version": 1,
+  "title": "AXI4-Lite write: address, data and response handshakes",
+  "timescale": "ns",
+  "grid": {
+    "ticksPerBit": 10,
+    "offset": 5,
+    "label": "T"
+  },
+  "length": 90,
+  "signals": [
+    {
+      "id": "aclk",
+      "label": "ACLK",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [5, 1],
+        [10, 0],
+        [15, 1],
+        [20, 0],
+        [25, 1],
+        [30, 0],
+        [35, 1],
+        [40, 0],
+        [45, 1],
+        [50, 0],
+        [55, 1],
+        [60, 0],
+        [65, 1],
+        [70, 0],
+        [75, 1],
+        [80, 0],
+        [85, 1]
+      ]
+    },
+    {
+      "id": "awaddr",
+      "label": "AWADDR",
+      "width": 32,
+      "changes": [
+        [0, "x"],
+        [15, "Addr 1"],
+        [35, "x"]
+      ]
+    },
+    {
+      "id": "awvalid",
+      "label": "AWVALID",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [15, 1, "aw_valid"],
+        [35, 0]
+      ]
+    },
+    {
+      "id": "awready",
+      "label": "AWREADY",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [25, 1, "aw_ready"],
+        [35, 0]
+      ]
+    },
+    {
+      "id": "wdata",
+      "label": "WDATA",
+      "width": 32,
+      "changes": [
+        [0, "x"],
+        [15, "Data 1"],
+        [45, "x"]
+      ]
+    },
+    {
+      "id": "wvalid",
+      "label": "WVALID",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [15, 1, "w_valid"],
+        [45, 0]
+      ]
+    },
+    {
+      "id": "wready",
+      "label": "WREADY",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [35, 1, "w_ready"],
+        [45, 0, "w_done"]
+      ]
+    },
+    {
+      "id": "bvalid",
+      "label": "BVALID",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [55, 1, "b_valid"],
+        [75, 0]
+      ]
+    },
+    {
+      "id": "bready",
+      "label": "BREADY",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [65, 1, "b_ready"],
+        [75, 0]
+      ]
+    },
+    {
+      "id": "bresp",
+      "label": "BRESP",
+      "width": 2,
+      "changes": [
+        [0, "x"],
+        [55, "OKAY"],
+        [75, "x"]
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "aw_valid",
+      "to": "aw_ready",
+      "label": "AW wait"
+    },
+    {
+      "from": "w_valid",
+      "to": "w_ready",
+      "label": "W wait"
+    },
+    {
+      "from": "w_done",
+      "to": "b_valid",
+      "label": "response after W"
+    },
+    {
+      "from": "b_valid",
+      "to": "b_ready",
+      "label": "B wait"
+    }
+  ],
+  "markers": [
+    {
+      "id": "aw",
+      "t": 35,
+      "label": "AW handshake"
+    },
+    {
+      "id": "w",
+      "t": 45,
+      "label": "W handshake"
+    },
+    {
+      "id": "b",
+      "t": 75,
+      "label": "B handshake"
+    }
+  ]
+}

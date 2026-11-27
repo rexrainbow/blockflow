@@ -176,6 +176,16 @@ Grid placement and fixed-route repair then produce their actual paths. A missing
 required non-deferred ELK route still fails; this is not a general missing-route
 fallback. No Set or synthetic constraint field is persisted in the model.
 
+Port-order repair also receives the explicit IDs of these deferred edges and all
+Placement=false branches. Their temporary two-anchor sections may be diagonal:
+repair updates only the moved source/target anchor, leaving the required Grid or
+excluded-edge routing pass to produce the complete orthogonal path. Actual ELK
+routes still require a flow-aligned departure and keep the existing short wall
+join. This distinction applies to mixed-placement fanouts, inward Boundary Ports
+and scoped views; it does not suppress missing-route or real router failures.
+Tests: tests/lib/deferred-port-order.test.js covers placeholder provenance, both
+endpoint directions and all 32 Placement combinations in the multiple-ports fanout.
+
 Grid is authoritative for the positions of these cells. An internal connection's
 Placement/constraint flag remains authored and retained, but cannot add another
 ELK rank inside the fixed Grid and leave unrelated outer siblings displaced after
@@ -756,7 +766,13 @@ the same Net, allowing a fanout branch to reuse its already established fork.
 It also tries up to four nearby track offsets in either direction. Nodes, Ports,
 label boxes, named sections' endpoints, source departure directions and receiver
 attachments stay fixed. Reserved Grid/Auto/Group tracks, outer-feedback paths,
-Concat and protected Boundary/Collection/collapsed ancestry are not moved.
+Concat, Collection/collapsed ancestry and routes crossing a Boundary remain
+protected. An expanded Boundary shared by both endpoints permits this interior
+rail repair, including a Boundary Port connected inward to a member. Every
+changed point must remain inside every shared Boundary, and Boundary headings
+remain obstacles. Boundary Ports use their inward escape vector for internal
+connections. Unrelated/nested protected ancestors still block repair; this does
+not authorize crossing a frame or reassigning a Boundary Port.
 
 Each candidate must clear node/label/Terminal obstacles and preserve scopes,
 scene bounds, endpoint escapes and established exterior Container gates. The
@@ -791,7 +807,9 @@ Success adds `routingInfo.approachSpacing: "separated"`, retaining the prior
 method, channel and receiver diagnostics. No schema field, GUI control or source
 JSON mutation is introduced. Tests: `tests/lib/approach-spacing.test.js` cover four
 rotations, thin/thick strokes, source fanout reuse, fixed geometry, label
-obstacles, protected/reserved paths, common-Container gates and idempotence.
+obstacles, protected/reserved paths, common-Container gates, shared expanded
+Boundary interiors (four rotations), inward Boundary attachments, the multiple-ports
+Grid fixture and idempotence.
 
 ## Physical corridor distribution
 

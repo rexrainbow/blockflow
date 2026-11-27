@@ -60,23 +60,34 @@ export function parseWaveform(value) {
   };
   if (!result.timescale.trim()) fail('timescale', 'must not be empty');
   if (value.grid !== undefined) {
-    object(value.grid, ['ticksPerBit', 'offset'], 'grid');
+    object(value.grid, ['ticksPerBit', 'offset', 'label'], 'grid');
     result.grid = {
       ticksPerBit: tick(value.grid.ticksPerBit, 'grid.ticksPerBit', 1),
       offset: tick(value.grid.offset ?? 0, 'grid.offset'),
     };
+    if (value.grid.label !== undefined) {
+      const label = text(value.grid.label, 'grid.label');
+      if (
+        !label.trim() ||
+        Array.from(label).length > 32 ||
+        /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(label)
+      )
+        fail('grid.label', 'expected nonblank single-line text of 1..32 characters');
+      result.grid.label = label;
+    }
   }
   const signals = new Set(),
     edges = new Set();
   result.signals = list(value.signals, 'signals').map((s, i) => {
     const path = `signals[${i}]`;
-    object(s, ['id', 'label', 'width', 'scope', 'port', 'changes', 'style'], path);
+    object(s, ['id', 'label', 'description', 'width', 'scope', 'port', 'changes', 'style'], path);
     const name = id(s.id, `${path}.id`);
     if (signals.has(name)) fail(`${path}.id`, 'duplicate signal id');
     signals.add(name);
     const width = tick(s.width, `${path}.width`, 1);
     if (width > 4096) fail(`${path}.width`, 'maximum width is 4096');
     const out = { id: name, label: text(s.label, `${path}.label`, name), width };
+    if (s.description !== undefined) out.description = text(s.description, `${path}.description`);
     if (s.scope !== undefined) out.scope = text(s.scope, `${path}.scope`);
     if (s.port !== undefined) {
       out.port = text(s.port, `${path}.port`);
@@ -113,9 +124,10 @@ export function parseWaveform(value) {
   if (value.links !== undefined)
     result.links = list(value.links, 'links').map((link, i) => {
       const path = `links[${i}]`;
-      object(link, ['from', 'to', 'label', 'delay', 'locked'], path);
+      object(link, ['from', 'to', 'label', 'description', 'delay', 'locked'], path);
       const out = { from: id(link.from, `${path}.from`), to: id(link.to, `${path}.to`) };
       if (link.label !== undefined) out.label = text(link.label, `${path}.label`);
+      if (link.description !== undefined) out.description = text(link.description, `${path}.description`);
       if (link.delay !== undefined) out.delay = tick(link.delay, `${path}.delay`);
       if (link.locked !== undefined) {
         if (typeof link.locked !== 'boolean') fail(`${path}.locked`, 'expected a boolean');

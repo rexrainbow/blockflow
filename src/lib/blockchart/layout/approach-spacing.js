@@ -121,6 +121,15 @@ function repairSpacing(result, compiled, allowBatch) {
     ...[e.signalLabel, e.signalEndLabel].filter(Boolean).map((l) => l.bounds),
     ...(e.labelInstances ?? []).map((l) => l.bounds),
   ]);
+  labels.push(
+    ...result.groups
+      .filter(
+        (g) =>
+          !g.collapsed && (g.portMode === 'boundary' || g.type === 'boundary') && !g.style?.label?.hidden,
+      )
+      .map((g) => g.labelBounds)
+      .filter(Boolean),
+  );
   const points = [
     ...nodes.flatMap((n) => [
       { x: n.x, y: n.y },
@@ -154,8 +163,13 @@ function repairSpacing(result, compiled, allowBatch) {
       [a, true, before[1], after[1], ref.source],
       [b, false, before.at(-2), after.at(-2), ref.target],
     ]) {
-      const vector = sideVector(p.side ?? defaultSide(p, model.layout.direction)),
-        dot = (q) => (q.x - p.x) * vector.x + (q.y - p.y) * vector.y;
+      const vector = sideVector(p.side ?? defaultSide(p, model.layout.direction));
+      const peer = first ? ref.target : ref.source;
+      if (owners.get(end.moduleId)?.members && ancestors(model, peer.moduleId).includes(end.moduleId)) {
+        vector.x = -vector.x;
+        vector.y = -vector.y;
+      }
+      const dot = (q) => (q.x - p.x) * vector.x + (q.y - p.y) * vector.y;
       if (Math.abs((corner.x - p.x) * vector.y - (corner.y - p.y) * vector.x) > EPS) return false;
       let needed = Math.min(dot(oldCorner), endpointEscape(ref, first));
       for (const id of ancestors(model, end.moduleId)) {
@@ -191,11 +205,27 @@ function repairSpacing(result, compiled, allowBatch) {
       const ref = refs.get(edge.id);
       if (!ref?.source.moduleId || !ref.target.moduleId || ref.source.moduleId === ref.target.moduleId)
         continue;
+      const inside = (end) => new Set([end.moduleId, ...ancestors(model, end.moduleId)]);
+      const sourceInside = inside(ref.source),
+        targetInside = inside(ref.target);
+      const sharedBoundaries = model.groups
+        .filter(
+          (g) =>
+            !g.collapsed &&
+            (g.type === 'boundary' || g.portMode === 'boundary') &&
+            sourceInside.has(g.id) &&
+            targetInside.has(g.id),
+        )
+        .map((g) => owners.get(g.id))
+        .filter(Boolean);
+      const sharedIds = new Set(sharedBoundaries.map((g) => g.id));
       if (
         [ref.source, ref.target].some(
           (e) =>
-            owners.get(e.moduleId)?.type === 'concat' || ancestors(model, e.moduleId).some(protectedGroup),
-        )
+            owners.get(e.moduleId)?.type === 'concat' ||
+            ancestors(model, e.moduleId).some((id) => protectedGroup(id) && !sharedIds.has(id)),
+        ) ||
+        sharedBoundaries.some((g) => edge.sections.some((s) => s.points.some((p) => !pointInBounds(p, g))))
       )
         continue;
       const others = result.connections.filter((e) => e !== edge && net(e) !== net(edge)),
@@ -253,7 +283,15 @@ function repairSpacing(result, compiled, allowBatch) {
             replacement[k][axis] = replacement[k + 1][axis] = coordinate;
             const changed = replacement.slice(k - 1, k + 3),
               inkBounds = inflate(scene, -lineWidth(edge) / 2);
-            if (!changed.every((p) => pointInBounds(p, inkBounds) && pointInBounds(p, scope))) continue;
+            if (
+              !changed.every(
+                (p) =>
+                  pointInBounds(p, inkBounds) &&
+                  pointInBounds(p, scope) &&
+                  sharedBoundaries.every((g) => pointInBounds(p, g)),
+              )
+            )
+              continue;
             const segments = sectionSegments([{ points: changed }]);
             if (
               segments.some(

@@ -316,6 +316,7 @@ test('isolated Story HTML matches GUI page assembly and extracts both escaped so
     JSON.parse(await readFile(new URL('../tests/fixtures/story/signal-path.story.json', import.meta.url))),
   );
   story.title = 'Title </script> \u2028 \u2029';
+  story.chapters[0].waveform.grid.label = 'T';
   story.chapters[0].steps[0].body = '<b>Text</b>';
   await writeFile(join(directory, 'page-diagram.json'), JSON.stringify(diagram));
   await writeFile(join(directory, 'page.story.json'), JSON.stringify(story));
@@ -880,10 +881,13 @@ test('isolated Story waveform edits keep preview/write parity and preserve faile
   assert.equal(data.chapters[0].waveformView.portWires.start.length, 2);
   assert.match(data.chapters[0].waveformView.svg, /blockflow-story-waveform-0/);
   assert.equal(data.chapters[0].waveformView.lanes.renamed_tick, 92);
+  const bounds = data.chapters[0].waveformView;
+  assert.ok(bounds.lanesBottom < bounds.plotBottom && bounds.plotBottom < bounds.height);
   assert.deepEqual(data.problems, JSON.parse(check.stdout));
   const extracted = run(['extract', 'waveform-page.html'], undefined, executable);
   assert.equal(extracted.status, 0, extracted.stderr);
   assert.deepEqual(JSON.parse(extracted.stdout).story, JSON.parse(await readFile(file, 'utf8')));
+  assert.equal(JSON.parse(extracted.stdout).story.chapters[0].waveformView, undefined);
   const { default: Ajv2020 } = await import('ajv/dist/2020.js');
   const schema = JSON.parse(await readFile(join(kit, 'story.schema.json'), 'utf8'));
   const waveSchema = JSON.parse(await readFile(join(kit, 'waveform.schema.json'), 'utf8'));
@@ -903,7 +907,17 @@ test('standalone Waveform CLI previews, writes atomically and preserves draft di
   assert.equal(inspect.status, 0, inspect.stderr);
   assert.equal(JSON.parse(inspect.stdout).edges[0].id, 'clock_start');
   assert.deepEqual(JSON.parse(inspect.stdout).problems, []);
-  const batch = [{ op: 'moveEdge', signalId: 'tx', t: 6, to: 5 }];
+  const batch = [
+    { op: 'moveEdge', signalId: 'tx', t: 6, to: 5 },
+    { op: 'updateDocument', patch: { grid: { ...raw.grid, label: 'T' } } },
+    { op: 'setSignalDescription', signalId: 'clock', description: 'Clock source & detail' },
+    {
+      op: 'setLinkDescription',
+      from: raw.links[0].from,
+      to: raw.links[0].to,
+      description: 'Timing <detail>',
+    },
+  ];
   const args = ['apply', 'timing.json', '--ops', '-'];
   const preview = run(args, JSON.stringify(batch), executable);
   assert.equal(preview.status, 0, preview.stderr);
@@ -914,7 +928,7 @@ test('standalone Waveform CLI previews, writes atomically and preserves draft di
     executable,
   );
   assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /ops\[1\].*absent/);
+  assert.match(failed.stderr, /ops\[4\].*absent/);
   assert.equal(await readFile(file, 'utf8'), original);
   const lock = file + '.blockflow-edit.lock';
   await writeFile(lock, 'test lock');
@@ -928,6 +942,20 @@ test('standalone Waveform CLI previews, writes atomically and preserves draft di
   assert.ok(saved.startsWith('\uFEFF'));
   assert.ok(saved.endsWith('\r\n'));
   assert.equal(JSON.parse(saved.slice(1)).signals[3].changes[1][0], 5);
+  assert.equal(JSON.parse(saved.slice(1)).grid.label, 'T');
+  assert.equal(JSON.parse(saved.slice(1)).signals[0].description, 'Clock source & detail');
+  assert.equal(JSON.parse(saved.slice(1)).links[0].description, 'Timing <detail>');
+  const described = run(['export', 'timing.json', '-o', '-'], undefined, executable);
+  assert.equal(described.status, 0, described.stderr);
+  assert.match(described.stdout, /data-role="signal-description"/);
+  assert.match(described.stdout, /<title>Timing &lt;detail&gt;<\/title>/);
+  const removal = [
+    { op: 'setSignalDescription', signalId: 'clock', description: null },
+    { op: 'setLinkDescription', from: raw.links[0].from, to: raw.links[0].to, description: null },
+  ];
+  const removed = run(args, JSON.stringify(removal), executable);
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.equal(await readFile(file, 'utf8'), saved);
   const missing = JSON.stringify([{ op: 'setLinks', links: [{ from: 'absent', to: 'hi_start' }] }]);
   assert.equal(run([...args, '--write'], missing, executable).status, 1);
   assert.equal(await readFile(file, 'utf8'), saved);
@@ -950,6 +978,18 @@ test('standalone Waveform CLI previews, writes atomically and preserves draft di
 test('standalone Waveform exports match runtime and VCD commands protect sources', async () => {
   const executable = join(kit, 'waveform-edit.mjs');
   const api = await import('../src/lib/waveform/index.js');
+  const gridNamed = JSON.parse(
+    await readFile(new URL('./fixtures/waveform/dshot.json', import.meta.url), 'utf8'),
+  );
+  gridNamed.grid.label = 'T';
+  await writeFile(join(directory, 'grid-label.json'), JSON.stringify(gridNamed));
+  const gridSvg = run(['export', 'grid-label.json', '-o', '-'], undefined, executable);
+  assert.equal(gridSvg.status, 0, gridSvg.stderr);
+  assert.equal(gridSvg.stdout, api.renderWaveformSvg(gridNamed) + '\n');
+  assert.match(gridSvg.stdout, />T 0<\/text>/);
+  const kitSchema = JSON.parse(await readFile(join(kit, 'waveform.schema.json'), 'utf8'));
+  const { default: Ajv2020 } = await import('ajv/dist/2020.js');
+  assert.equal(new Ajv2020({ strict: false }).compile(kitSchema)(gridNamed), true);
   const raw = JSON.parse(await readFile(new URL('./fixtures/waveform/dshot.json', import.meta.url), 'utf8'));
   await writeFile(join(directory, 'export-wave.json'), JSON.stringify(raw));
   const svg = run(
@@ -962,6 +1002,13 @@ test('standalone Waveform exports match runtime and VCD commands protect sources
   const rail = run(['export', 'export-wave.json', '-o', '-', '--link-route', 'rail'], undefined, executable);
   assert.equal(rail.status, 0, rail.stderr);
   assert.equal(rail.stdout, api.renderWaveformSvg(raw, { linkRoute: 'rail' }) + '\n');
+  const fractional = run(
+    ['export', 'export-wave.json', '-o', '-', '--pixels-per-tick', '0.05'],
+    undefined,
+    executable,
+  );
+  assert.equal(fractional.status, 0, fractional.stderr);
+  assert.equal(fractional.stdout, api.renderWaveformSvg(raw, { pixelsPerTick: 0.05 }) + '\n');
   const normalized = run(
     ['export', 'export-wave.json', '--format', 'json', '-o', '-'],
     undefined,
@@ -999,7 +1046,7 @@ test('standalone Waveform exports match runtime and VCD commands protect sources
   assert.equal(run(['import-vcd', 'capture.vcd', '--signals', 'absent'], undefined, executable).status, 1);
   assert.equal(run(['import-vcd', 'capture.vcd', '-o', 'capture.vcd'], undefined, executable).status, 1);
   assert.equal(await readFile(join(directory, 'capture.vcd'), 'utf8'), vcd);
-  const probe = `import fs from 'node:fs';import assert from 'node:assert/strict';import * as w from ${JSON.stringify(pathToFileURL(executable).href)};const raw=JSON.parse(fs.readFileSync('export-wave.json'));const saved=structuredClone(raw);const r=w.applyWaveformOps(raw,[{op:'moveEdge',signalId:'tx',t:6,to:5}]);assert.deepEqual(raw,saved);assert.equal(w.inspectWaveform(r.document).document.signals[3].changes[1][0],5);assert.equal(w.snapWaveformTime(raw,5,'bit'),8);assert.ok(w.layoutWaveform(raw).lanes.length);assert.equal(w.validateWaveform(raw).ok,true);assert.equal(typeof w.renderWaveformSvg,'function');assert.equal(typeof w.importVcd,'function');assert.equal(typeof w.listVcdSignals,'function');`;
+  const probe = `import fs from 'node:fs';import assert from 'node:assert/strict';import * as w from ${JSON.stringify(pathToFileURL(executable).href)};const raw=JSON.parse(fs.readFileSync('export-wave.json'));const saved=structuredClone(raw);const r=w.applyWaveformOps(raw,[{op:'moveEdge',signalId:'tx',t:6,to:5}]);assert.deepEqual(raw,saved);assert.equal(w.inspectWaveform(r.document).document.signals[3].changes[1][0],5);assert.equal(w.snapWaveformTime(raw,5,'bit'),8);const layout=w.layoutWaveform(raw);assert.ok(layout.lanes.length);assert.ok(layout.lanesBottom<layout.plotBottom && layout.plotBottom<layout.height);assert.equal(w.validateWaveform(raw).ok,true);assert.equal(typeof w.renderWaveformSvg,'function');assert.equal(typeof w.importVcd,'function');assert.equal(typeof w.listVcdSignals,'function');`;
   await writeFile(join(directory, 'wave-probe.mjs'), probe);
   const result = run([], undefined, join(directory, 'wave-probe.mjs'));
   assert.equal(result.status, 0, result.stderr);

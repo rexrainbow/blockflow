@@ -23,11 +23,11 @@ Move this folder to any location. Each converter can run independently; its Sche
 this guide help agents author input. The converters interpret neither screenshots nor
 natural language: an agent translates those sources into Mermaid or domain-specific JSON.
 
-- Blockchart build: `blockchart-agent-kit-23be7e737990fd0d41d1`
+- Blockchart build: `blockchart-agent-kit-b6422026e5aae5c7498e`
 - Flowchart build: `flowchart-agent-kit-b7a38f31e9271ee2e379`
 - Statechart build: `statechart-agent-kit-d932343d6d614decb575`
-- Story build: `story-agent-kit-23be7e737990fd0d41d1`
-- Waveform build: `waveform-agent-kit-23be7e737990fd0d41d1`
+- Story build: `story-agent-kit-b6422026e5aae5c7498e`
+- Waveform build: `waveform-agent-kit-b6422026e5aae5c7498e`
 
 ## Guides
 

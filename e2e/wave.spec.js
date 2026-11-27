@@ -8,6 +8,10 @@ import { renderWaveformSvg, parseWaveform } from '../src/lib/waveform/index.js';
 const fixture = async (name) =>
   readFile(new URL(`../tests/fixtures/waveform/${name}`, import.meta.url), 'utf8');
 const DSHOT = JSON.parse(await fixture('dshot.json'));
+const AXI_LITE = JSON.parse(
+  await readFile(new URL('../examples/waveform/axi-lite-write.json', import.meta.url), 'utf8'),
+);
+const APB = JSON.parse(await readFile(new URL('../examples/waveform/apb.json', import.meta.url), 'utf8'));
 
 /** Page coordinates of tick `t` on lane `lane` (offset `dy` from the lane centre). */
 const at = (page, lane, t, dy = 0) =>
@@ -78,6 +82,344 @@ test('start screen, then the runtime drawing of the DShot example; diagrams are 
   expect(errors).toEqual([]);
 });
 
+test('the APB example: start screen and File menu, no problems, links join neighbouring lanes', async ({
+  page,
+}) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.getByRole('button', { name: 'APB example' }).click();
+  await expect(page.locator('.wv-sheet svg [data-signal]').first()).toBeAttached();
+  expect(await doc(page)).toEqual(parseWaveform(APB));
+  await expect(page.locator('.statusbar')).toContainText('No problems');
+  await expect(page.locator('.wv-list .row')).toHaveCount(1 + APB.signals.length + 4 + 2);
+  // Control signals sit together, so every causal link stays between neighbouring lanes.
+  const lanes = APB.signals.map((s) => s.id);
+  const laneOf = (edge) => lanes.indexOf(APB.signals.find((s) => s.changes.some((c) => c[2] === edge)).id);
+  for (const link of APB.links) expect(Math.abs(laneOf(link.to) - laneOf(link.from)), link.label).toBe(1);
+  expect(
+    await page.evaluate(() =>
+      [...window.__wave.sheet.querySelectorAll('[data-link]')].map((g) => g.dataset.route),
+    ),
+  ).toEqual(['local', 'local', 'local', 'local']);
+  // The grid is labelled in clock cycles (runtime text "T N"); the Label field edits it and an
+  // empty Label removes it, which brings back the default "bit N".
+  const gridText = () =>
+    page.evaluate(() =>
+      [...window.__wave.sheet.querySelectorAll('text')]
+        .map((t) => t.textContent)
+        .filter((t) => /^(T|C|bit) \d+$/.test(t))
+        .slice(0, 2),
+    );
+  expect(await gridText()).toEqual(['T 0', 'T 1']);
+  await page.locator('.wv-list .row', { hasText: 'Waveform settings' }).click();
+  await expect(page.locator('[data-fid="w-grid-label"]')).toHaveValue('T');
+  await page.locator('[data-fid="w-grid-label"]').fill('C');
+  await page.locator('[data-fid="w-grid-label"]').press('Enter');
+  expect(await gridText()).toEqual(['C 0', 'C 1']);
+  expect((await doc(page)).grid).toEqual({ ticksPerBit: 10, offset: 5, label: 'C' });
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.evaluate(() => window.__wave.exportSvg()),
+  ]);
+  const { current, options } = await page.evaluate(() => ({
+    current: window.__wave.doc,
+    options: window.__wave.exportOptions(),
+  }));
+  expect(await readFile(await file.path(), 'utf8')).toBe(renderWaveformSvg(current, options) + '\n');
+  await page.locator('[data-fid="w-grid-label"]').fill('');
+  await page.locator('[data-fid="w-grid-label"]').press('Enter');
+  expect(await gridText()).toEqual(['bit 0', 'bit 1']);
+  expect((await doc(page)).grid).toEqual({ ticksPerBit: 10, offset: 5 });
+  // Both edits are undoable (the toolbar button: the focused field keeps its own text undo).
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  expect(await gridText()).toEqual(['T 0', 'T 1']);
+  // Each link label sits beside its own curve (within 16 px of the curve's x-span) and clear of
+  // every other curve, at the default scale and at Fit.
+  const labelGaps = () =>
+    page.evaluate(() =>
+      [...window.__wave.sheet.querySelectorAll('[data-link]')].map((g) => {
+        const path = g.querySelector('[data-role="link-path"]'),
+          L = path.getTotalLength(),
+          xs = Array.from({ length: 51 }, (_, i) => path.getPointAtLength((L * i) / 50).x),
+          b = g.querySelector('[data-role="link-label"]').getBBox();
+        const lo = Math.min(...xs),
+          hi = Math.max(...xs);
+        return Math.max(0, b.x - hi, lo - (b.x + b.width));
+      }),
+    );
+  for (const zoom of [24, 7]) {
+    await page.evaluate((z) => ((window.__wave.zoom = z), window.__wave.render()), zoom);
+    for (const gap of await labelGaps()) expect(gap, `zoom ${zoom}`).toBeLessThanOrEqual(16);
+  }
+  // The File menu offers both examples. Loading one is an undoable replacement, so the
+  // next switch asks first.
+  await page.getByRole('button', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: 'DShot bit encoding' }).click();
+  await expect(page.locator('.statusbar')).toContainText('6 signals');
+  await page.getByRole('button', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: 'APB write and read' }).click();
+  await page.getByRole('button', { name: 'Replace' }).click();
+  expect(await doc(page)).toEqual(parseWaveform(APB));
+  expect(errors).toEqual([]);
+});
+
+test('the AXI4-Lite write example: File menu, no problems, each handshake link joins neighbouring lanes', async ({
+  page,
+}) => {
+  await page.getByRole('button', { name: 'New waveform' }).click();
+  await page.getByRole('button', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: 'AXI4-Lite write' }).click();
+  await expect(page.locator('.wv-sheet svg [data-signal]').first()).toBeAttached();
+  expect(await doc(page)).toEqual(parseWaveform(AXI_LITE));
+  await expect(page.locator('.statusbar')).toContainText('No problems');
+  const lanes = AXI_LITE.signals.map((s) => s.id);
+  const laneOf = (edge) =>
+    lanes.indexOf(AXI_LITE.signals.find((s) => s.changes.some((c) => c[2] === edge)).id);
+  for (const link of AXI_LITE.links)
+    expect(Math.abs(laneOf(link.to) - laneOf(link.from)), link.label).toBe(1);
+  expect(
+    await page.evaluate(() =>
+      [...window.__wave.sheet.querySelectorAll('[data-link]')].map((g) => g.dataset.route),
+    ),
+  ).toEqual(['local', 'local', 'local', 'local']);
+  const texts = await page.evaluate(() =>
+    [...window.__wave.sheet.querySelectorAll('text')].map((t) => t.textContent),
+  );
+  expect(texts).toEqual(
+    expect.arrayContaining(['T 0', 'AW handshake', 'W handshake', 'B handshake', 'OKAY']),
+  );
+});
+
+test('a long waveform: full names, tick numbers apart, Fit uses the width, names and time axis stay pinned while scrolling', async ({
+  page,
+}) => {
+  // 5000 ticks, a 10-tick clock and long scoped names, like a captured controller trace.
+  const clock = [[0, 0]];
+  for (let t = 5; t < 5000; t += 5) clock.push([t, clock.length % 2]);
+  const long = {
+    format: 'blockflow-waveform',
+    version: 1,
+    title: 'Long capture',
+    timescale: 'clk',
+    length: 5000,
+    signals: [
+      { id: 'clk', label: 'Timer0 waveform / Overlay 0 to 16', scope: 'FC.TX', width: 1, changes: clock },
+      {
+        id: 'smp',
+        label: 'TriggerSampleInput / FIFOESC sample',
+        scope: 'ESC.RX',
+        width: 1,
+        changes: [
+          [0, 0],
+          [100, 1],
+          [2600, 0],
+        ],
+      },
+      {
+        id: 'rdy',
+        label: 'Ready',
+        width: 1,
+        changes: [
+          [0, 0],
+          [4000, 1],
+        ],
+      },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        id: `d${i}`,
+        label: `Data ${i}`,
+        width: 1,
+        changes: [
+          [0, 0],
+          [400 * (i + 1), 1],
+        ],
+      })),
+    ],
+  };
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'long.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(long)),
+  });
+  await page.waitForFunction(() => window.__wave.geo && window.__wave.zoom !== 24);
+  const view = () =>
+    page.evaluate(() => {
+      const w = window.__wave,
+        svg = w.sheet.querySelector('svg');
+      const nums = [...svg.querySelectorAll(':scope > text')]
+        .filter((t) => /^\d+$/.test(t.textContent))
+        .map((t) => t.getBBox())
+        .sort((a, b) => a.x - b.x);
+      return {
+        room: w.scroller.clientWidth - 32,
+        width: w.geo.width,
+        left: w.geo.left,
+        tickGaps: nums.slice(1).map((b, i) => b.x - (nums[i].x + nums[i].width)),
+        cut: [...svg.querySelectorAll('[data-role="signal-label"]')].filter((t) => {
+          const b = t.getBBox();
+          return b.x + b.width > w.geo.left - 8;
+        }).length,
+        pins: ['pin-x', 'pin-y'].filter((c) => w.canvas.classList.contains(c)),
+      };
+    });
+
+  // Fit: the whole drawing fits the scroller and uses most of it; no names cut; numbers apart.
+  let v = await view();
+  expect(v.width).toBeLessThanOrEqual(v.room);
+  expect(v.width).toBeGreaterThan(v.room * 0.9);
+  expect(v.left).toBeGreaterThan(160);
+  expect(v.cut).toBe(0);
+  expect(Math.min(...v.tickGaps)).toBeGreaterThanOrEqual(4);
+  expect(v.pins).toEqual([]);
+  for (const zoom of [0.5, 1, 4, 12]) {
+    await page.evaluate((z) => ((window.__wave.zoom = z), window.__wave.render()), zoom);
+    expect(Math.min(...(await view()).tickGaps), `${zoom} px/tick`).toBeGreaterThanOrEqual(4);
+  }
+
+  // Scrolled right and down: copies of the names and the axis stay at the edges.
+  await page.evaluate(() => {
+    window.__wave.scroller.scrollLeft = 8000;
+    window.__wave.scroller.scrollTop = 120;
+  });
+  await expect.poll(async () => (await view()).pins).toEqual(['pin-x', 'pin-y']);
+  const names = page.locator('.wv-pin-names');
+  await expect(names).toBeVisible();
+  expect((await names.locator('text').allTextContents()).slice(0, 4)).toEqual([
+    'FC.TX/Timer0 waveform / Overlay 0 to 16',
+    'ESC.RX/TriggerSampleInput / FIFOESC sample',
+    'Ready',
+    'Data 0',
+  ]);
+  const scroller = await page.locator('.wv-scroll').boundingBox();
+  const box = await names.boundingBox();
+  expect(Math.abs(box.x - scroller.x)).toBeLessThan(1);
+  expect(Math.abs((await page.locator('.wv-pin-axis').boundingBox()).y - scroller.y)).toBeLessThan(1);
+  // A pinned name selects its signal. The pinned axis acts like the axis at rest (clears the
+  // selection); the lane scrolled under it gets no range or edit.
+  const lane = await page.evaluate(() => {
+    const w = window.__wave;
+    return w.canvas.getBoundingClientRect().top + w.geo.lanes[6].y;
+  });
+  await page.mouse.click(box.x + 30, lane);
+  expect(await page.evaluate(() => window.__wave.sel)).toEqual({ type: 'signal', signalId: 'd3' });
+  const before = JSON.stringify(await doc(page));
+  await page.mouse.click(scroller.x + scroller.width / 2, scroller.y + 30);
+  expect(await page.evaluate(() => window.__wave.sel)).toBeNull();
+  expect(JSON.stringify(await doc(page))).toBe(before);
+
+  // Back at the start the pins hide and the sheet is the runtime SVG alone.
+  await page.evaluate(() => window.__wave.scroller.scrollTo(0, 0));
+  await expect.poll(async () => (await view()).pins).toEqual([]);
+  await expect(names).toBeHidden();
+});
+
+test('descriptions: a second line under a signal name, a tooltip on a link, list hints, Undo', async ({
+  page,
+}) => {
+  await openExample(page);
+  const left = () => page.evaluate(() => window.__wave.geo.left);
+  const before = await left();
+  // Signal: a muted second line, kept inside the names column, which widens for it.
+  await page.evaluate(() => window.__wave.select({ type: 'signal', signalId: 'clock' }));
+  const text = 'Timer0 overlay output, 8 slots per DShot bit';
+  await page.locator('[data-fid="s-description"]').fill(text);
+  await page.locator('[data-fid="s-description"]').press('Enter');
+  const drawn = page.locator('.wv-sheet [data-signal="clock"] [data-role="signal-description"]');
+  await expect(drawn).toHaveText(text);
+  expect(await left()).toBeGreaterThan(before);
+  expect(
+    await drawn.evaluate((t) => {
+      const b = t.getBBox();
+      return b.x + b.width <= window.__wave.geo.left - 8;
+    }),
+  ).toBe(true);
+  await expect(page.locator('.wv-list .row-label[title]').first()).toHaveAttribute(
+    'title',
+    `Bit clock — ${text}`,
+  );
+  // Link: only its label is drawn; the description is a <title> tooltip in its group.
+  await page.evaluate(() => window.__wave.select({ type: 'link', index: 0 }));
+  const why = 'The HI timer starts one clock after the trigger';
+  await page.locator('[data-fid="l-description"]').fill(why);
+  await page.locator('[data-fid="l-description"]').press('Enter');
+  const group = page.locator('.wv-sheet [data-link]').first();
+  await expect(group.locator(':scope > title')).toHaveText(why);
+  await expect(group.locator('[data-role="link-label"]')).not.toContainText(why);
+  expect((await doc(page)).links[0].description).toBe(why);
+  // The export carries both, exactly as the renderer writes them.
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.evaluate(() => window.__wave.exportSvg()),
+  ]);
+  const { current, options } = await page.evaluate(() => ({
+    current: window.__wave.doc,
+    options: window.__wave.exportOptions(),
+  }));
+  expect(await readFile(await file.path(), 'utf8')).toBe(renderWaveformSvg(current, options) + '\n');
+  // Clearing removes the field; Undo walks back to the original document.
+  await page.locator('[data-fid="l-description"]').fill('');
+  await page.locator('[data-fid="l-description"]').press('Enter');
+  expect((await doc(page)).links[0]).not.toHaveProperty('description');
+  for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Undo' }).click();
+  const back = await doc(page);
+  expect(back.signals[0]).not.toHaveProperty('description');
+  expect(back.links[0]).not.toHaveProperty('description');
+  expect(await left()).toBe(before);
+});
+
+test('Copy JSON puts exactly the saved waveform on the clipboard from the File and Export menus', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.getByRole('button', { name: 'APB example' }).click();
+  await expect(page.locator('.wv-sheet svg [data-signal]').first()).toBeAttached();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.evaluate(() => window.__wave.saveJson()),
+  ]);
+  const saved = await readFile(await download.path(), 'utf8');
+  // The OS clipboard may turn \n into \r\n on Windows; the text is otherwise identical.
+  const clipboard = async () =>
+    (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n');
+
+  await page.getByRole('button', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: 'Copy JSON to clipboard' }).click();
+  await expect(page.locator('.toasts')).toContainText(`Copied JSON · ${APB.signals.length} signals`);
+  expect(await clipboard()).toBe(saved);
+
+  // The Export menu repeats it under Source with the same name.
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await page.getByRole('button', { name: 'Export' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Save JSON', exact: true })).toBeVisible();
+  await page.getByRole('menuitem', { name: 'Copy JSON to clipboard', exact: true }).click();
+  await expect.poll(clipboard).toBe(saved);
+});
+
+test('Copy JSON falls back to a dialog with the waveform selected when the clipboard is blocked', async ({
+  page,
+}) => {
+  await page.getByRole('button', { name: 'APB example' }).click();
+  await expect(page.locator('.wv-sheet svg [data-signal]').first()).toBeAttached();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: () => Promise.reject(new Error('blocked')) },
+    });
+    document.execCommand = () => false;
+  });
+  const text = await page.evaluate(() => window.__wave.jsonText());
+  await page.getByRole('button', { name: 'File' }).click();
+  await page.getByRole('menuitem', { name: 'Copy JSON to clipboard' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Copy JSON' });
+  await expect(dialog).toContainText('The whole waveform is selected below');
+  const box = dialog.getByRole('textbox', { name: 'Waveform JSON' });
+  await expect(box).toHaveValue(text);
+  await expect(box).toBeFocused();
+  expect(await box.evaluate((el) => [el.selectionStart, el.selectionEnd])).toEqual([0, text.length]);
+  await dialog.getByRole('button', { name: 'Close', exact: true }).last().click();
+  await expect(dialog).toHaveCount(0);
+});
+
 test('pointer edits: locked drag, refused drag, range values, double-click, links, Undo and reload', async ({
   page,
 }) => {
@@ -126,6 +468,10 @@ test('pointer edits: locked drag, refused drag, range values, double-click, link
   const n = await at(page, 'trigger', 10, 10);
   await page.mouse.dblclick(n.x, n.y);
   await expect(page.locator('.toast.error').first()).toContainText('trigger_done');
+  // Error toasts stay until dismissed; this one sits over the clock lane.
+  const errorToasts = page.locator('.toast.error');
+  while (await errorToasts.count())
+    await errorToasts.first().getByRole('button', { name: 'Dismiss' }).click();
 
   // Link two unnamed transitions: both are named and the link is locked at their distance.
   const c8 = await at(page, 'clock', 8);
@@ -190,9 +536,9 @@ test('inspector edits: bus value, generated bits, markers, signals; SVG export e
   await page.locator('[data-fid="s-id"]').press('Enter');
   await expect(page.locator('.toast.error').first()).toBeVisible();
 
-  // Without a bit grid the snap switch leaves the canvas head and nothing prints in its place.
+  // Without a grid the snap switch leaves the canvas head and nothing prints in its place.
   await page.locator('.wv-list .row', { hasText: 'Waveform settings' }).click();
-  await page.getByText('Show a bit grid').click();
+  await page.getByText('Show a grid').click();
   await expect(page.locator('[data-fid="snap-tick"]')).toHaveCount(0);
   await expect(page.locator('.canvas-tools')).not.toContainText('null');
   await page.keyboard.press('Control+z');
@@ -318,13 +664,22 @@ test('marker labels at the same and nearby ticks stack without overlapping and s
   expect(await readFile(await file.path(), 'utf8')).toBe(renderWaveformSvg(current, options) + '\n');
 });
 
-test('links: local drawing by default, every part selects its link, linked transitions still drag, route option', async ({
+test('links: a curve between neighbouring lanes, an arc across lanes, every part selects its link, linked transitions still drag, route option', async ({
   page,
 }) => {
   await openExample(page);
   const routes = () =>
     page.evaluate(() => [...window.__wave.sheet.querySelectorAll('[data-link]')].map((g) => g.dataset.route));
-  expect(await routes()).toEqual(['local', 'local']);
+  // start HI joins neighbouring lanes and is one S-curve; sample after HI crosses the TX lane
+  // as a side arc instead of leaving the plot for a rail.
+  expect(await routes()).toEqual(['local', 'arc']);
+  const curves = () =>
+    page.evaluate(() =>
+      [...window.__wave.sheet.querySelectorAll('[data-role="link-path"]')].map((p) =>
+        / C /.test(p.getAttribute('d')),
+      ),
+    );
+  expect(await curves()).toEqual([true, true]);
   // A real click on the label, the delay dimension or the path selects "start HI"; its arrow
   // sits on hi_start, so a click there selects that transition (the one to drag).
   const parts = await page.evaluate(() => {
@@ -350,15 +705,43 @@ test('links: local drawing by default, every part selects its link, linked trans
       part === 'arrow' ? { type: 'edge', signalId: 'hi', t: 3, id: 'hi_start' } : { type: 'link', index: 0 },
     );
   }
+  // Where the arc crosses the TX lane next to its fall at t 6, the stroke under the pointer
+  // selects the arc rather than that transition (which belongs to neither end of the link).
+  // At 24 px/tick the arc passes 4 px from the fall, inside the 6 px transition grab zone.
+  const crossing = await page.evaluate(() => {
+    const w = window.__wave;
+    w.zoom = 24;
+    w.render();
+    const g = w.sheet.querySelectorAll('[data-link]')[1];
+    const path = g.querySelector('[data-role="link-path"]'),
+      L = path.getTotalLength();
+    const tx = w.geo.lanes.find((l) => l.id === 'tx'),
+      fall = tx.edges.find((e) => e.t === 6);
+    const m = path.getScreenCTM();
+    for (let i = 0; i <= 400; i++) {
+      const p = path.getPointAtLength((L * i) / 400);
+      if (Math.abs(p.y - tx.y) < 4 && Math.abs(p.x - fall.x) <= 6)
+        return { x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f };
+    }
+    return null;
+  });
+  expect(crossing).not.toBeNull();
+  await page.keyboard.press('Escape');
+  await page.mouse.click(crossing.x, crossing.y);
+  expect(await page.evaluate(() => window.__wave.sel)).toEqual({ type: 'link', index: 1 });
   // trigger_start starts a link path, yet its transition still drags (and the link follows its rule).
   await page.keyboard.press('Escape');
   const from = await at(page, 'hi', 7);
   const to = await at(page, 'hi', 6);
   await drag(page, from, to);
   expect(await changes(page, 'hi')).toContainEqual([6, 0, 'hi_done']);
+  // Local routes like Auto.
+  await page.locator('[data-fid="link-route-local"]').click();
+  expect(await routes()).toEqual(['local', 'arc']);
   // The route option is a view preference: never written into the waveform, kept after reload.
   await page.locator('[data-fid="link-route-rail"]').click();
   expect(await routes()).toEqual(['rail', 'rail']);
+  expect(await curves()).toEqual([false, false]);
   await page.reload();
   await expect(page.locator('.wv-sheet svg')).toBeVisible();
   expect(await routes()).toEqual(['rail', 'rail']);

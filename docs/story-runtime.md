@@ -78,7 +78,7 @@ Waveform focus adds types `signal`, `link`, `marker`, `window` and `waveform`:
 matching the exact endpoint at either end and including every fan-out branch.
 Absent or unconnected ports yield `[]` and do not produce a Story problem: the SVG
 index proves connectivity, not existence of every unconnected diagram port.
-`waveformIndex(waveform)` returns ordered `signals: [{id,label,port?}]`, named actual
+`waveformIndex(waveform)` returns ordered `signals: [{id,label,description?,port?}]`, named actual
 transition `edges: [{id,signal,t}]`, `links: [{ref,from,to,...}]` and authored markers.
 An optional name on an initial value is not an actual transition and is excluded.
 `diagramFingerprint` returns the first 16 lowercase hex characters of SHA-256 over
@@ -119,7 +119,7 @@ and owns the Story, retaining chapter waveform documents and focus. It adds top-
 ```js
 {
   svg, // renderWaveformSvg output, unchanged
-  left, pixelsPerTick, from, to, right, width, height, top,
+  left, pixelsPerTick, from, to, right, width, height, top, lanesBottom, plotBottom,
   lanes: { tick: 92, start: 148 }, // signal ID -> lane centre y
   portWires: { start: [{ from: 'Controller.start', to: 'FIFO.start' }, /* ... */] }
 }
@@ -127,7 +127,15 @@ and owns the Story, retaining chapter waveform documents and focus. It adds top-
 
 The waveform uses the full capture and renderer defaults (24 pixels/tick, nominal 56-pixel lane pitch),
 with `idPrefix: "blockflow-story-waveform-ci"` where ci is the chapter index. Multiple
-chapter SVGs therefore have distinct definition IDs. Cursor x is
+chapter SVGs therefore have distinct definition IDs.
+
+`lanesBottom` ends the lane area, including grown local gutters, before rail measurement/footer and marker-label rows.
+`plotBottom` additionally includes rail measurement rows and 16px plot padding,
+but excludes marker-label rows. `height` includes the complete sheet and margin.
+These are generated geometry only and do not enter editable Story sources.
+Older exported data may omit the added bounds; a player can fall back to height-4.
+The GUI owns band/cursor bound choice; no lane/gutter bounds need recomputing there.
+Cursor x is
 `left + (t - from) * pixelsPerTick`; viewBox scaling is the player's responsibility.
 Local link gutters may grow lane spacing; the returned lane y/height values already
 include that growth and rail measurement rows. SVG metadata `data-signal`, `data-edge-id`, `data-link` and `data-marker` is preserved.

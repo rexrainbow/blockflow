@@ -338,7 +338,11 @@ test('Story waveform presentation carries SVG geometry and fan-out port associat
   assert.equal(view.left + (1 - view.from) * view.pixelsPerTick, 184);
   assert.equal(view.lanes.tick, 92);
   const { layoutWaveform } = await import('../../src/lib/waveform/index.js');
-  assert.equal(view.lanes.start, layoutWaveform(story.chapters[0].waveform).lanes[1].y);
+  const waveLayout = layoutWaveform(story.chapters[0].waveform);
+  assert.equal(view.lanes.start, waveLayout.lanes[1].y);
+  assert.equal(view.lanesBottom, waveLayout.lanesBottom);
+  assert.equal(view.plotBottom, waveLayout.plotBottom);
+  assert.ok(view.lanesBottom < view.plotBottom && view.plotBottom < view.height);
   assert.ok(view.lanes.start > view.lanes.tick + 56, 'gutter growth reaches Story geometry');
   assert.deepEqual(view.portWires.start, [
     { from: 'Controller.start', to: 'FIFO.start' },

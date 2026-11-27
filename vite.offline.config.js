@@ -71,8 +71,8 @@ const CHOOSER = `<!doctype html>
   <body>
     <h1>blockflow offline</h1>
     <a href="./studio/index.html"><strong>Studio</strong><br />Edit Block diagrams, flowcharts and statecharts.</a>
-    <a href="./story/index.html"><strong>Story editor</strong><br />Present a Block diagram step by step and export one HTML page.</a>
     <a href="./wave/index.html"><strong>Waveform editor</strong><br />Draw synchronous timing diagrams; import VCD from a simulation.</a>
+    <a href="./story/index.html"><strong>Story editor</strong><br />Present Block diagrams and waveforms step by step and export one HTML page.</a>
   </body>
 </html>
 `;

@@ -63,6 +63,49 @@ past length remain readable as problems (`MISSING_EDGE`, `DELAY_MISMATCH`,
 `{id,signalId,t}`. `check` prints problems, exits 0 when empty and 1 when problems
 or structural errors exist. Errors go to stderr; successful data goes to stdout.
 
+Grid may carry `label`, for example `{"ticksPerBit":10,"offset":0,"label":"T"}`.
+It is nonblank single-line plain text of 1..32 Unicode code points, without control
+characters. Markup characters are escaped. Labels always use a separator space:
+`T 0`, `T 1`; absent label keeps `bit 0` and the same SVG bytes as before.
+Selection metadata remains data-role="bit-grid" / data-bit for compatibility.
+Set it with `updateDocument` and a complete grid patch. Display naming does not
+change bit snapping, encodeBits or tick units. VCD import still creates no grid.
+
+## Signal and link descriptions
+
+Signals and links optionally accept `description`, an XML-representable plain
+string. Absent descriptions remain absent on normalization; no text/defaults are
+injected. Empty strings are supported. Existing setSignal/setLinks replacements
+and inspect/JSON/Story exports preserve supplied descriptions. Story waveformIndex
+also carries signal descriptions; they never change endpoint identity or timing.
+
+A nonempty signal description moves the label to the first line (baseline y-4)
+and draws a second line at y+12 in 10px muted #64748b. Both clip to the names column;
+the second exposes data-role="signal-description". No-description/empty-description
+lanes retain their existing label geometry. The renderer does not measure a wider
+names column automatically; pass labelWidth for the desired width.
+
+A link description becomes an escaped SVG `<title>` in its identity group only.
+It never affects the drawn label/delay, wrapping, geometry or sheet width. Omitting
+all descriptions adds no markup or drawing changes; arc routing independently
+changes sheets that previously used automatic rails.
+
+Targeted edits retain all other fields, list order and references:
+
+```json
+[
+  { "op": "setSignalDescription", "signalId": "tx", "description": "Output to ESC" },
+  { "op": "setLinkDescription", "from": "tx_rise", "to": "rx_sample", "description": "Sampling context" }
+]
+```
+
+Use description:null to remove the property. The selector is an existing signalId
+or exact from/to edge-name pair. Duplicate links with that pair all update, matching
+the shared SVG selection identity. Unknown selectors and non-string/non-null values
+fail with the operation index and relevant ID; the batch/file remains unchanged.
+CLI apply uses the same operations, preview default, --write validation and atomic
+replacement. No signal, link or description is renamed implicitly.
+
 ## Preview and apply operations
 
 Save `changes.json`:
@@ -133,22 +176,69 @@ markers with collision-separated labels and tick/bit grids. Selection metadata
 includes data-signal, data-edge-id, data-link and data-marker. Rendering flags:
 `--from`, `--to`, `--tick-step`, `--pixels-per-tick`, `--lane-height`, `--label-width`
 and `--id-prefix`, plus `--link-route auto|local|rail`. Window defaults to the whole capture. Pixel scales can be
-fractional; times/tick-step stay integer. Prefix defaults to blockflow-waveform;
+fractional and below 1 (for example --pixels-per-tick 0.05), but must be finite
+and strictly positive; times/tick-step stay integer. Prefix defaults to blockflow-waveform;
 choose unique prefixes for multiple SVGs in one page. Rendering flags require SVG.
 
 `--format json` writes normalized authoring data. `-o -` writes only SVG/JSON to
 stdout. Export requires `-o`; output can overwrite an existing output file atomically,
 but cannot alias the input source. Renderer display limits include 10000 grid lines,
 512 lanes/links, 2048 markers, 50000 visible segments/edges and 10 million pixels.
-Auto routes causal links through local target gutters, growing lane spacing to fit
-36-pixel tracks. It falls back to an exterior rail beyond two intermediate lanes
-or eight allocated tracks in a gutter. --link-route rail forces exterior routing;
-local forces gutters up to 32 tracks/gutter, then reports a render limit. This is
-rendering configuration only, not an authoring field. Delayed links show measured
-endpoint tick positions and expected delay/unit; rail measurements use footer rows.
-Short-interval labels shift beside the run to avoid strokes. All link drawing stays
-inside the existing data-link group. Use the returned final lane y/height geometry
-when positioning overlays; lane-height is a nominal minimum pitch.
+Auto/local share a routing policy: adjacent lanes use S-curves with horizontal
+tangents (up to eight control tracks/gutter); non-adjacent/same-lane links and
+unsafe/overflow S-curves use side arcs through the lanes. Arc control offset is
+24 + 4*min(lane distance,32) px (12px for same-lane loops). Candidates advance
+2px while retaining 8px separation for arcs sharing a tick or overlapping vertical
+spans. Three joined cubics make the horizontal end turns (within 6px of height)
+and a fixed-x vertical middle. The middle clears spanned transitions/bit-grid lines
+by 2px. A same-lane loop keeps its two joined cubics.
+Three distinct labelled sources converging on one target/gutter may use side bows
+with a text inset (reason="annotation-space"), preserving nearby labels. Same-lane
+loops also avoid adjoining local label columns. A bounded 513-free-candidate search
+per side retains the best arc if necessary, exposing bow.clearance with status
+"limited", reason "no-clear-position", margin/step 2, maxCandidatesPerSide 513 and
+penalty (margin deficits plus blocked text-corridor height). This reports a clearance
+limitation rather than silently claiming every arc is clear. The roomier side is tried first, then the opposite side. White 5px halos
+under arc strokes distinguish crossings from traces. Only no-room arcs fall back
+to rail (reason="arc-no-space"). --link-route rail forces the unchanged exterior
+orthogonal topology. The old 32-track local limit no longer applies; 512 links
+remain the sheet limit.
+Arc labels use the middle lane gutter of their endpoint span, never the footer.
+Sheets containing arcs wrap long non-rail labels to a fixed 144px width,
+independent of zoom. Full text is retained; Fit and normal views keep the same lines.
+Arc sheets reserve annotation rows in author order independent of x intervals, and
+one row per visible marker. This sacrifices some wide-view row sharing to keep zoom
+height stable. annotationRow is the reserved first row; row is actual placement.
+After bounded nearby row growth, an unavailable nearby text column is reported as
+labelClearance:{reason:"no-nearby-space",gap}, retaining a drawable sheet.
+label.lines and label.height appear for wrapped text; y remains the first baseline.
+The normal label box height is 16px. Use the full height for interaction boxes.
+Curve-control slots stay independent from packed label/dimension rows. Rows reserve
+36px and share disjoint final boxes, so only real overlaps grow gutter spacing.
+Text tries centred placement above/below its curve, then nearby right-side rows;
+if blocked, the nearby left side precedes the final farther-right fallback.
+A wide label is centred only when it clears its own and neighbouring curves.
+Certified de Casteljau sub-curve hulls replace the broad whole-curve obstacle.
+APB stays within 2 rows at both 24px/tick and Fit (7px/tick); final compaction
+currently uses one row at both scales.
+
+Links use #c2410c, 1.6px strokes, opaque accent text and thinner/lighter delay marks
+(0.7px, 55% opacity). Link groups paint above span shading. Delays retain their tick
+measurements; rail measurements use footer rows. Text avoids exact subdivided curve hulls,
+rail strokes, arrows, dimensions and earlier labels. Existing data-link/data-route and child roles remain.
+layoutWaveform linkRoutes adds pathKind, samples and arrow: cubic points is the four
+control points, samples has 65 uniform evaluations. Arc routes additionally expose
+curves (four-point control polygons) and bow {side,sideX,reach}. Arcs use
+pathKind="cubic-chain": cross-lane arcs have three curves, ten flattened points and
+193 samples; same-lane loops have two curves, seven points and 129 samples. Shared
+joins occur once. Use each cubic for precise geometry. Rail points is its
+polyline vertices. Arc halos use data-role="link-halo" and pointer-events="none". Gutter trackCount counts packed annotation rows, linkCount counts non-rail
+curves; route track is its control slot, row is its annotation row and labelPlacement
+is center/right/left/shift. Centre/end text anchoring keeps visible text aligned
+inside its conservative runtime box. Existing label/dimension field meanings are unchanged.
+Use SVG getPointAtLength for precise GUI hit sampling, not the control
+polygon as a polyline. Rendering options are never stored in authoring data.
+Use actual lane y/height geometry for overlays; lane-height is a nominal minimum.
 Use a smaller window/coarser tick step when needed. Export retains draft problems;
 use check when strict diagnostics are required. There is no PNG/browser dependency.
 
@@ -207,3 +297,8 @@ pure with owned outputs; apply returns `{document,diff,problems}` and never muta
 the input. File writes belong to the CLI. inspectWaveform is a module convenience
 wrapper. Snapping uses `snapWaveformTime(document,time,'tick'|'bit')`; layout returns
 lane/segment/edge geometry and marker label geometry for SVG interaction.
+
+`layoutWaveform().lanesBottom` bounds the lane area including grown local gutters;
+it excludes rail measurement rows, marker labels and bottom margin. `plotBottom`
+also includes rail measurement rows and 16px plot padding, but excludes marker labels.
+`height` covers the complete SVG sheet. lanesBottom and plotBottom do not depend on marker-label rows.

@@ -477,7 +477,7 @@ export function groupResults(model, nodes) {
  * Repair only affected columns, with short orthogonal joins beside the wall.
  * Group padding reserves these lanes, so internal joins stay outside children.
  */
-export function preserveGroupPortOrder(groups, connections, flow = 'right') {
+export function preserveGroupPortOrder(groups, connections, flow = 'right', deferred = new Set()) {
   const moved = new Map();
   for (const group of groups)
     for (const side of ['left', 'right', 'top', 'bottom']) {
@@ -523,6 +523,13 @@ export function preserveGroupPortOrder(groups, connections, flow = 'right') {
       for (const section of edge.sections) {
         const points = start ? section.points : [...section.points].reverse();
         if (!same(points[0], move.previous)) continue;
+        // ELK does not route excluded/Grid-internal edges. Their two-anchor
+        // placeholders can be diagonal; the required routing pass runs later.
+        if (deferred.has(edge.id)) {
+          points[0] = { x: move.port.x, y: move.port.y };
+          section.points = start ? points : points.reverse();
+          continue;
+        }
         const next = points[1],
           { axis, cross } = move;
         if (

@@ -2,6 +2,7 @@ import { h, fill, modKey } from '../ui/dom.js';
 import { icon } from '../ui/icons.js';
 import { iconButton, button, showMenu, closeMenu, modal } from '../ui/controls.js';
 import { CommandPalette } from '../ui/palette.js';
+import { copyJsonText, sizeText } from '../ui/clipboard.js';
 import { downloadBlob, svgToPngBlob } from '../../lib/shared/export/browser.js';
 import { DIAGRAM_KINDS, diagramKind, parseDiagramFile } from './kinds.js';
 
@@ -711,50 +712,7 @@ export class StudioShell {
    */
   async copyJson() {
     const text = this.jsonText();
-    const kb = new Blob([text]).size / 1024;
-    const done = () =>
-      this.notify(`Copied JSON · ${this.countText()} · ${kb < 10 ? kb.toFixed(1) : Math.round(kb)} KB`);
-    try {
-      await navigator.clipboard.writeText(text);
-      return done();
-    } catch {
-      // Clipboard API missing or refused; try the legacy path inside this user gesture.
-    }
-    const area = h('textarea', { class: 'clip-buffer', readonly: '', 'aria-hidden': 'true' });
-    area.value = text;
-    document.body.append(area);
-    area.select();
-    let copied = false;
-    try {
-      copied = document.execCommand('copy');
-    } catch {
-      copied = false;
-    }
-    area.remove();
-    if (copied) return done();
-    const box = h('textarea', {
-      class: 'input mono copy-json',
-      readonly: '',
-      rows: 16,
-      spellcheck: 'false',
-      'aria-label': 'Diagram JSON',
-    });
-    box.value = text;
-    modal({
-      title: 'Copy JSON',
-      wide: true,
-      body: [
-        h(
-          'p',
-          { class: 'insp-hint' },
-          `The browser blocked clipboard access. The whole diagram is selected below: press ${modKey}+C to copy it.`,
-        ),
-        box,
-      ],
-      actions: [{ label: 'Close', variant: 'primary' }],
-    });
-    box.focus();
-    box.select();
+    if (await copyJsonText(text)) this.notify(`Copied JSON · ${this.countText()} · ${sizeText(text)}`);
   }
 
   currentSvg() {

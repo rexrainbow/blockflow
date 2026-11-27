@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDiagramModel } from '../../src/lib/blockchart/index.js';
+import { readFileSync } from 'node:fs';
+import { createDiagramModel, layoutDiagram } from '../../src/lib/blockchart/index.js';
 import {
   separateApproachSpacing,
   parallelApproachIssues,
@@ -485,4 +486,118 @@ test('a long parallel return and its incoming corner clear the other Net togethe
     for (const [p, q] of sectionSegments(edge.sections))
       assert.ok(result.modules.every((m) => !segmentCrossesInterior(p, q, m)));
   }
+});
+
+for (let rotation = 0; rotation < 4; rotation++)
+  test(`shared expanded Boundary permits internal rail separation (${rotation})`, () => {
+    const { model, result, box } = fixture(rotation);
+    const boundary = {
+      id: 'SharedBoundary',
+      type: 'boundary',
+      portMode: 'boundary',
+      collapsed: false,
+      members: ['SourceFrame', 'UpperFrame', 'Lower', 'Controller'],
+      ports: [],
+      style: { label: { hidden: false } },
+    };
+    model.groups.push(structuredClone(boundary));
+    result.groups.push({
+      ...boundary,
+      ...box({ x: 100, y: 50, width: 650, height: 550 }),
+      labelBounds: box({ x: 115, y: 65, width: 100, height: 20 }),
+    });
+    const saved = structuredClone(result),
+      raw = structuredClone(model);
+    assert.ok(parallelApproachIssues(result.connections).length);
+    separateApproachSpacing(result, model);
+    assert.deepEqual(parallelApproachIssues(result.connections), []);
+    assert.deepEqual(result.modules, saved.modules);
+    assert.deepEqual(result.groups, saved.groups);
+    assert.deepEqual(result.connections[0], saved.connections[0]);
+    assert.deepEqual(model, raw);
+    const frame = result.groups.at(-1);
+    for (let i = 0; i < result.connections.length; i++) {
+      const next = result.connections[i],
+        old = saved.connections[i];
+      assert.deepEqual(next.sections[0].points[0], old.sections[0].points[0]);
+      assert.deepEqual(next.sections.at(-1).points.at(-1), old.sections.at(-1).points.at(-1));
+      for (const section of next.sections)
+        for (const p of section.points)
+          assert.ok(
+            p.x >= frame.x && p.x <= frame.x + frame.width && p.y >= frame.y && p.y <= frame.y + frame.height,
+          );
+    }
+    const stable = structuredClone(result);
+    separateApproachSpacing(result, model);
+    assert.deepEqual(result, stable);
+  });
+
+test('multiple-ports Grid separates Low2/Low3 and inward Boundary-port rails without changing authoring', async () => {
+  const raw = JSON.parse(
+    readFileSync(new URL('../fixtures/blockchart/multiple-ports.json', import.meta.url), 'utf8'),
+  );
+  const saved = structuredClone(raw),
+    layout = await layoutDiagram(createDiagramModel(raw));
+  assert.deepEqual(raw, saved);
+  assert.deepEqual(parallelApproachIssues(layout.connections), []);
+  const low2 = layout.connections.find((e) => e.netId === 'ComponentLow2'),
+    low3 = layout.connections.find((e) => e.netId === 'ComponentLow3');
+  assert.equal(low2.routingInfo.approachSpacing, 'separated');
+  assert.equal(low3.routingInfo.approachSpacing, 'separated');
+  assert.ok(
+    Math.abs(low2.sections[0].points[1].x - low3.sections[0].points[1].x) >= wireClearance(low2, low3) - 1e-6,
+  );
+  const frame = layout.groups.find((g) => g.id === 'Core');
+  assert.equal(frame.type, 'boundary');
+  const nodes = new Map([...layout.modules, ...layout.groups].map((n) => [n.id, n]));
+  const model = createDiagramModel(raw);
+  for (const edge of layout.connections) {
+    const ref = model.connections.find((e) => e.id === edge.id);
+    for (const [end, p] of [
+      [ref.source, edge.sections[0].points[0]],
+      [ref.target, edge.sections.at(-1).points.at(-1)],
+    ]) {
+      const port = nodes.get(end.moduleId).ports.find((port) => port.id === end.portId);
+      assert.deepEqual(p, { x: port.x, y: port.y });
+    }
+    for (const section of edge.sections)
+      for (const p of section.points)
+        assert.ok(
+          p.x >= frame.x - 1e-6 &&
+            p.x <= frame.x + frame.width + 1e-6 &&
+            p.y >= frame.y - 1e-6 &&
+            p.y <= frame.y + frame.height + 1e-6,
+        );
+  }
+  const external = layout.connections.find((e) => e.netId === 'ExternalLow3');
+  assert.equal(external.routingInfo.approachSpacing, 'separated');
+  assert.ok(
+    external.sections[0].points[1].x > external.sections[0].points[0].x,
+    'Boundary left port escapes inward',
+  );
+  const high = layout.connections.filter((e) => e.netId === 'HighPort');
+  assert.equal(high.length, 5);
+  assert.ok(
+    high.every(
+      (e) => e.style.strokeColor === model.connections.find((ref) => ref.id === e.id).style.strokeColor,
+    ),
+  );
+});
+
+test('a shared outer Boundary does not unprotect a nested unrelated Boundary', () => {
+  const { model, result } = fixture();
+  for (const g of model.groups) g.portMode = 'boundary';
+  const shared = {
+    id: 'Shared',
+    type: 'boundary',
+    portMode: 'boundary',
+    collapsed: false,
+    members: ['SourceFrame', 'UpperFrame', 'Lower', 'Controller'],
+    ports: [],
+  };
+  model.groups.push(structuredClone(shared));
+  result.groups.push({ ...shared, x: 100, y: 50, width: 650, height: 550 });
+  const before = structuredClone(result);
+  separateApproachSpacing(result, model);
+  assert.deepEqual(result, before);
 });

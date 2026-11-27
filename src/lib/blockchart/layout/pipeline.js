@@ -5,6 +5,7 @@ import { readElkResult } from './elk-result.js';
 import { restoreConcatAnchors } from './concat-anchors.js';
 import { preserveGroupPortOrder } from './groups.js';
 import { arrangeGrids } from './grid-layout.js';
+import { gridInternalEdges } from './grid-placement.js';
 import { routeFixed } from './fixed.js';
 import { planAutoChannels } from './auto-channels.js';
 import { alignTerminals } from './terminal-alignment.js';
@@ -23,7 +24,9 @@ import { evaluateRoutedTrial } from './routing-trial.js';
 /** Establish node geometry and valid baseline routes (Grid, Concat, weak edges). */
 async function placeNodes({ result, model, elk, grid }) {
   const concatEdges = restoreConcatAnchors(result, model);
-  preserveGroupPortOrder(result.groups, result.connections, model.layout.direction);
+  const deferred = gridInternalEdges(model);
+  for (const edge of model.connections) if (edge.constraint === false) deferred.add(edge.id);
+  preserveGroupPortOrder(result.groups, result.connections, model.layout.direction, deferred);
   if (grid) {
     await arrangeGrids(result, model, elk);
     routeFixed(result, model);

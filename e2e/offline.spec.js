@@ -115,9 +115,12 @@ test('portable folder opens as classic scripts with inline Blob workers and no s
       'style.css',
     ]);
   const chooser = await readFile(new URL('index.html', source), 'utf8');
-  expect(chooser).toContain('href="./studio/index.html"');
-  expect(chooser).toContain('href="./story/index.html"');
-  expect(chooser).toContain('href="./wave/index.html"');
+  // Source editors first; the Story editor, which presents their documents, comes last.
+  expect([...chooser.matchAll(/href="\.\/(\w+)\/index\.html"/g)].map((m) => m[1])).toEqual([
+    'studio',
+    'wave',
+    'story',
+  ]);
   const html = await readFile(new URL('studio/index.html', source), 'utf8');
   expect(html).toContain('src="./app.js"');
   expect(html).toContain('href="./style.css"');

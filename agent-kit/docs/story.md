@@ -4,7 +4,7 @@ Run examples from the Agent Kit root.
 
 # Story Agent Kit
 
-Build `story-agent-kit-23be7e737990fd0d41d1` supplies `story-edit.mjs`, `story.schema.json` and `waveform.schema.json` for stepped
+Build `story-agent-kit-b6422026e5aae5c7498e` supplies `story-edit.mjs`, `story.schema.json` and `waveform.schema.json` for stepped
 Blockchart presentations. Node.js 22.12+ suffices. The single module includes the
 Blockchart layout/renderer and the existing Story player, CSS and page assembly.
 
@@ -125,6 +125,10 @@ Absent/unconnected ports return an empty list without a Story problem.
 
 Export uses `presentationData` to add chapter `waveformView` SVG and full-capture
 cursor geometry, per-signal lane y and port-to-wire pairs, plus top-level `problems`.
+Its `lanesBottom` bounds lanes and grown local gutters; `plotBottom` additionally
+includes rail measurement rows and 16px plot padding. Both exclude marker-label
+rows; `height` includes the complete sheet. These fields are generated player data,
+not editable source fields. Older exported pages may omit the bounds.
 Waveform SVG definition IDs are prefixed per chapter. Renderer display limits apply.
 Editable sources include the embedded waveform, not generated geometry. GUI/player
 presentation uses the same shared data and HTML assembly. Legacy timing strips are

@@ -473,7 +473,9 @@ has no Story mode and no story code; it imports only `src/story/handoff.js`.
   - The strip is the runtime SVG from `presentationData`'s `waveformView`, one id prefix
     per chapter. It shows the whole capture:
     - focused items get `pv-wf-on` by `data-signal`, `data-link` and `data-marker`;
-    - a band marks the window, and the cursor sweeps it while the step plays.
+    - a band marks the window, and the cursor sweeps it while the step plays. Both span
+      `top - 4` to `lanesBottom` (lanes and local gutters). Rail delay rows and marker labels
+      stay outside. Older exports without `lanesBottom` use the sheet height.
   - A focused signal with a Block `port` lights that port's diagram wires
     (`waveformView.portWires`) steadily, unless a hop already plays them.
   - Missing signals, links and markers, an invalid window, or a focus in a chapter without a
@@ -544,14 +546,31 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
   runtime's own group (`data-link`, `data-marker`) with a highlight class. The SVG is rebuilt
   only when the document or the view changes, so a selection change keeps the elements
   under the pointer (double-clicks rely on it).
+- **Long waveforms.**
+  - The tick-number step keeps the widest number (the length's digits) at least 10 px clear
+    of its neighbours, never less than 18 px per step.
+  - The names column (`labelWidth`) fits the longest line drawn there, from 160 up to 360 px:
+    `scope/label` at 12 px, or the signal description below it at 10 px. The stage and
+    SVG/PNG exports use the same width.
+  - Fit measures again after each drawing, because the space right of the plot (labels,
+    rails) depends on the zoom and labels beside arcs rewrap. It shrinks with a 2% margin
+    until the sheet fits, down to 0.01 px/tick (the runtime accepts any positive scale).
+  - Once the sheet scrolls under the scroller's left or top edge, copies of the runtime's
+    signal names, time axis and timescale stay pinned there (sticky, nothing redrawn). A
+    pinned name selects its signal. The pinned axis covers the lanes under it, so a click there
+    clears the selection, like the axis at rest. At rest the pins are hidden and the sheet is
+    the runtime SVG alone.
 - **Hits** use the runtime layout geometry (`layoutWaveform`; lane y values are not evenly
   spaced, because gutters grow with link tracks), checked in this order:
   1. a link's label or delay dimension (`data-role="link-label"` / `"delay-dimension"`, boxes
      padded 4 px);
   2. a transition within 6 px on the lane under the pointer. Linked transitions stay
-     draggable where link paths start and arrows end;
-  3. a link path or arrow stroke (within 3 px). An arrow sits on its target transition, so a
-     click there selects that transition;
+     draggable where link paths start and arrows end. Where an arc crosses a lane, the link
+     stroke right under the pointer wins over a nearby transition that is not one of the
+     link's own ends;
+  3. a link path or arrow stroke (within 3 px; the stroke itself, so curves need no extra
+     geometry; the white `link-halo` under it takes no pointer). An arrow tips at its target
+     transition, so a click there selects that transition;
   4. a marker's label or cursor line (a span's shaded band never takes the click). The
      runtime stacks labels of markers at the same or nearby ticks in rows under the
      lanes (`data-role="marker-label"`); the sheet grows with them, so each stays clickable;
@@ -559,12 +578,25 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
   6. the lane.
 
   Links into the same transition share one arrow position; the topmost link's arrow is drawn
-  last.
+  last. Rail links between the same lanes can share stroke runs; there, the topmost link takes
+  the click, and each stays selectable by its label or dimension.
 - **Link drawing.** *Links: Auto | Local | Rail* in the canvas head sets the renderer's
   `linkRoute` for the view and for SVG/PNG export.
-  - **Auto:** local gutter routes, with the right-hand rail for far or crowded links.
-  - **Local:** every link runs between the lanes.
-  - **Rail:** the former exterior drawing.
+  - **Auto:** a link between neighbouring lanes is one S-curve in their gutter. Its arrow
+    meets the target transition horizontally, so it never lies on transition strokes or grid
+    lines. A link across lanes (or within one lane) is a side arc (`route="arc"`) through the
+    lanes in between: it bows out beside the transitions, by more for longer spans, and
+    links sharing a tick get distinct offsets. A white halo separates it where it crosses a
+    trace. The rail is used only when neither side has room.
+  - **Local:** the same routing as Auto.
+  - **Rail:** the orthogonal exterior drawing for every link.
+
+  Links are drawn in the accent `#c2410c` (1.6 px; label text in the same colour) above
+  marker spans. Delay dimensions are thinner and lighter. The runtime places each curve's
+  label beside its own curve: centred on it, or just right or left of it. An arc's label sits
+  in the gutter nearest the middle of its span; on sheets with arcs, long labels wrap onto
+  several lines instead of moving away. It packs labels and dimensions whose boxes do not
+  overlap into one row; in APB, three labels share one row between PENABLE and PREADY.
 
   The choice is a view preference of this browser (`blockflow.wave.view`), never stored in
   the waveform. The Story strip always uses Auto.
@@ -585,16 +617,23 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
 - **Links.** Select a transition, choose *Link to…*, click the transition it causes.
   - Unnamed ends are named `signal_t`.
   - The link is locked, with its current distance as the expected delay.
-  - The link inspector edits the label, delay and lock. *Apply the delay now* runs
-    `followLocked`.
+  - The link inspector edits the label, description, delay and lock. *Apply the delay now*
+    runs `followLocked`.
   - Renaming a transition updates its links in the same batch.
 - **Inspector.**
-  - Waveform: title, timescale, length and bit grid.
+  - Waveform: title, timescale, length and grid: *Ticks per bit*, *First bit at* and
+    *Label*. The label only names the grid lines (runtime text `T 0`, `T 1`). Empty removes
+    it, and the lines read `bit N` again. Snapping, *Generate from bits* and the status
+    position keep the grid period; the position names the label (`t = 25 (T 2 + 0)`).
   - Selected ticks: value (0/1/X/Z or bus text), insert or delete those ticks, span marker.
-  - Signal: id, width, label, scope, Block port, color. Bit lanes on a grid add
+  - Signal: id, width, label, description, scope, Block port, color. Bit lanes on a grid add
     *Generate from bits*, which is `encodeBits` (DShot: high 6 for a 1 and 3 for a 0, of 8).
   - Transition: time, name, its links.
   - Link and marker: their fields.
+  - Descriptions (`setSignalDescription`, `setLinkDescription`; empty removes): keep the label
+    short and put the explanation here. A signal description is the runtime's muted second
+    line under the name. A link description is not drawn: it is the link's `<title>` tooltip
+    in exports. Both show as hints on the list rows.
 - **Files.**
   - *Open…*, Ctrl+O or a drop accepts a waveform JSON or a VCD. Block diagrams and other
     diagrams are refused.
@@ -607,9 +646,20 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
 
     A VCD the runtime cannot read is reported before the dialog. Import errors (an
     empty choice, a fractional conversion) stay in the dialog.
-  - *Save JSON* writes the normalized document. *Export* writes SVG (the runtime renderer at
-    its default scale) or PNG 2×.
-  - The DShot example is bundled (`examples/waveform/dshot.json`).
+  - *Save JSON* writes the normalized document. *Copy JSON to clipboard* (File menu and
+    Export › Source) copies exactly that text and toasts the signal count and size. If the
+    clipboard is blocked it falls back like the Studio's [Copy JSON](#copy-json).
+  - *Export* writes SVG (the runtime renderer at its default scale) or PNG 2×.
+  - Three examples are bundled: *APB write and read* (`examples/waveform/apb.json`, the
+    start screen's first example), *AXI4-Lite write* (`examples/waveform/axi-lite-write.json`,
+    File menu) and *DShot bit encoding* (`examples/waveform/dshot.json`).
+    - APB uses 1 ns ticks and a 10 ns PCLK.
+    - Its control signals (PSEL, PENABLE, PREADY) are adjacent, so each causal link joins
+      neighbouring lanes and draws locally.
+    - Its grid is labelled `T`, so the lines read `T 0`, `T 1` at each PCLK rising edge.
+    - AXI4-Lite uses the same clock and grid. It shows the AW, W and B handshakes: each
+      channel's VALID and READY lanes are adjacent, so the wait links draw locally. Its
+      *response after W* link joins WREADY to BVALID, and markers mark each handshake edge.
   - The open waveform is kept in this browser (`blockflow.wave.session`). Undo history is per
     page session.
 - **Builds.** `wave.html` is the third page of the web build. Offline it is

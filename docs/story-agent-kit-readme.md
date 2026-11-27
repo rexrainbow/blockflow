@@ -121,6 +121,10 @@ Absent/unconnected ports return an empty list without a Story problem.
 
 Export uses `presentationData` to add chapter `waveformView` SVG and full-capture
 cursor geometry, per-signal lane y and port-to-wire pairs, plus top-level `problems`.
+Its `lanesBottom` bounds lanes and grown local gutters; `plotBottom` additionally
+includes rail measurement rows and 16px plot padding. Both exclude marker-label
+rows; `height` includes the complete sheet. These fields are generated player data,
+not editable source fields. Older exported pages may omit the bounds.
 Waveform SVG definition IDs are prefixed per chapter. Renderer display limits apply.
 Editable sources include the embedded waveform, not generated geometry. GUI/player
 presentation uses the same shared data and HTML assembly. Legacy timing strips are

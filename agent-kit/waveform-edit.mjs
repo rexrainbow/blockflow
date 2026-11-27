@@ -1,4 +1,4 @@
-/* waveform-agent-kit-23be7e737990fd0d41d1 */
+/* waveform-agent-kit-b6422026e5aae5c7498e */
 import { mkdir as e, open as t, readFile as n, realpath as r, rename as i, stat as a, unlink as o, writeFile as s } from "node:fs/promises";
 import { randomUUID as c } from "node:crypto";
 import { dirname as l, resolve as u } from "node:path";
@@ -53,16 +53,24 @@ function x(e) {
 		length: g(e.length, "length", 1),
 		signals: []
 	};
-	t.timescale.trim() || m("timescale", "must not be empty"), e.grid !== void 0 && (h(e.grid, ["ticksPerBit", "offset"], "grid"), t.grid = {
+	if (t.timescale.trim() || m("timescale", "must not be empty"), e.grid !== void 0 && (h(e.grid, [
+		"ticksPerBit",
+		"offset",
+		"label"
+	], "grid"), t.grid = {
 		ticksPerBit: g(e.grid.ticksPerBit, "grid.ticksPerBit", 1),
 		offset: g(e.grid.offset ?? 0, "grid.offset")
-	});
+	}, e.grid.label !== void 0)) {
+		let n = _(e.grid.label, "grid.label");
+		(!n.trim() || Array.from(n).length > 32 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(n)) && m("grid.label", "expected nonblank single-line text of 1..32 characters"), t.grid.label = n;
+	}
 	let n = /* @__PURE__ */ new Set(), r = /* @__PURE__ */ new Set();
 	t.signals = y(e.signals, "signals").map((e, t) => {
 		let i = `signals[${t}]`;
 		h(e, [
 			"id",
 			"label",
+			"description",
 			"width",
 			"scope",
 			"port",
@@ -78,7 +86,7 @@ function x(e) {
 			label: _(e.label, `${i}.label`, a),
 			width: o
 		};
-		e.scope !== void 0 && (s.scope = _(e.scope, `${i}.scope`)), e.port !== void 0 && (s.port = _(e.port, `${i}.port`), /^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(s.port) || m(`${i}.port`, "expected Module.port")), e.style !== void 0 && (h(e.style, ["color"], `${i}.style`), typeof e.style.color == "string" && /^#[\da-f]{6}$/i.test(e.style.color) || m(`${i}.style.color`, "expected #RRGGBB"), s.style = { color: e.style.color });
+		e.description !== void 0 && (s.description = _(e.description, `${i}.description`)), e.scope !== void 0 && (s.scope = _(e.scope, `${i}.scope`)), e.port !== void 0 && (s.port = _(e.port, `${i}.port`), /^[A-Za-z_]\w*\.[A-Za-z_]\w*$/.test(s.port) || m(`${i}.port`, "expected Module.port")), e.style !== void 0 && (h(e.style, ["color"], `${i}.style`), typeof e.style.color == "string" && /^#[\da-f]{6}$/i.test(e.style.color) || m(`${i}.style.color`, "expected #RRGGBB"), s.style = { color: e.style.color });
 		let c = -1;
 		return s.changes = y(e.changes, `${i}.changes`).map((t, n) => {
 			let a = `${i}.changes[${n}]`;
@@ -98,6 +106,7 @@ function x(e) {
 			"from",
 			"to",
 			"label",
+			"description",
 			"delay",
 			"locked"
 		], n);
@@ -105,7 +114,7 @@ function x(e) {
 			from: v(e.from, `${n}.from`),
 			to: v(e.to, `${n}.to`)
 		};
-		return e.label !== void 0 && (r.label = _(e.label, `${n}.label`)), e.delay !== void 0 && (r.delay = g(e.delay, `${n}.delay`)), e.locked !== void 0 && (typeof e.locked != "boolean" && m(`${n}.locked`, "expected a boolean"), r.locked = e.locked), r;
+		return e.label !== void 0 && (r.label = _(e.label, `${n}.label`)), e.description !== void 0 && (r.description = _(e.description, `${n}.description`)), e.delay !== void 0 && (r.delay = g(e.delay, `${n}.delay`)), e.locked !== void 0 && (typeof e.locked != "boolean" && m(`${n}.locked`, "expected a boolean"), r.locked = e.locked), r;
 	}));
 	let i = /* @__PURE__ */ new Set();
 	e.markers !== void 0 && (t.markers = y(e.markers, "markers").map((e, t) => {
@@ -314,6 +323,12 @@ function ee(e, t) {
 		],
 		followLocked: ["edgeId"],
 		setSignal: ["signal"],
+		setSignalDescription: ["signalId", "description"],
+		setLinkDescription: [
+			"from",
+			"to",
+			"description"
+		],
 		setLinks: ["links"],
 		setMarkers: ["markers"],
 		updateDocument: ["patch"]
@@ -425,6 +440,14 @@ function ee(e, t) {
 			}
 			break;
 		}
+		case "setSignalDescription":
+		case "setLinkDescription": {
+			if (!Object.hasOwn(t, "description") || t.description !== null && typeof t.description != "string") throw Error("description must be text or null to remove");
+			let n = t.op === "setSignalDescription" ? [k(e, t.signalId)] : (e.links ?? []).filter((e) => e.from === t.from && e.to === t.to);
+			if (!n.length) throw Error(`Unknown link: ${t.from} -> ${t.to}`);
+			for (let e of n) t.description === null ? delete e.description : e.description = t.description;
+			break;
+		}
 		case "setSignal": {
 			let n = e.signals.findIndex((e) => e.id === t.signal?.id);
 			n < 0 ? e.signals.push(structuredClone(t.signal)) : e.signals[n] = structuredClone(t.signal);
@@ -449,7 +472,7 @@ function ee(e, t) {
 	}
 	t.followLocked !== !1 && M(e, r, i);
 }
-function L(e, t, { allowProblems: n = !1 } = {}) {
+function te(e, t, { allowProblems: n = !1 } = {}) {
 	let r = x(e);
 	Array.isArray(t) || m("operations", "expected a list"), typeof n != "boolean" && m("allowProblems", "expected a boolean");
 	for (let [e, n] of t.entries()) try {
@@ -465,13 +488,13 @@ function L(e, t, { allowProblems: n = !1 } = {}) {
 	};
 }
 // src/lib/shared/svg.js
-var R = (e) => String(e).replace(/[&<>"']/g, (e) => ({
+var L = (e) => String(e).replace(/[&<>"']/g, (e) => ({
 	"&": "&amp;",
 	"<": "&lt;",
 	">": "&gt;",
 	"\"": "&quot;",
 	"'": "&apos;"
-})[e]), te = Object.freeze({
+})[e]), ne = Object.freeze({
 	color: "#000000",
 	fontSize: 12,
 	backgroundColor: "#00000000",
@@ -479,21 +502,318 @@ var R = (e) => String(e).replace(/[&<>"']/g, (e) => ({
 	opacity: 1,
 	backgroundOpacity: 1,
 	hidden: !1
-}), ne = (e) => e.replace(/\r\n/g, "\n").split("\n");
-function z(e, t = te) {
+}), re = (e) => e.replace(/\r\n/g, "\n").split("\n");
+function R(e, t = ne) {
 	if (t.hidden) return {
 		width: 0,
 		height: 0
 	};
-	let n = ne(e);
+	let n = re(e);
 	return {
 		width: Math.max(...n.map((e) => Array.from(e).reduce((e, t) => e + (t.codePointAt(0) <= 127 ? 8 : 16), 0))) * t.fontSize / 12,
 		height: n.length * t.fontSize * 1.5
 	};
 }
+// src/lib/waveform/arc-layout.js
+function z(e, t, n, r, i, a, o = () => 0, s = 0) {
+	let c = Math.max(s, n ? 24 + Math.min(n, 32) * 4 : 12), l = [{
+		side: 1,
+		room: a - Math.max(e, t)
+	}, {
+		side: -1,
+		room: Math.min(e, t) - i
+	}].sort((e, t) => t.room - e.room), u, d = Infinity;
+	for (let n of l) for (let s = 0, l = 0; l < 513; s++) {
+		let f = c + s * 2, p = n.side > 0 ? Math.max(e, t) + f : Math.min(e, t) - f;
+		if (p < i + 4 || p > a - 4) break;
+		if (!r.every((e) => Math.abs(e - p) >= 8)) continue;
+		l++;
+		let m = {
+			side: n.side,
+			sideX: p,
+			reach: f
+		}, h = o(m);
+		if (h < 1e-6) return m;
+		h < d && (u = m, d = h);
+	}
+	return u ? {
+		...u,
+		clearance: {
+			status: "limited",
+			reason: "no-clear-position",
+			margin: 2,
+			step: 2,
+			maxCandidatesPerSide: 513,
+			penalty: d
+		}
+	} : void 0;
+}
+function ie(e, t, n, r) {
+	let i = {
+		x: t.x + n.side * 2,
+		y: t.y
+	};
+	if (e.signalIndex !== t.signalIndex) {
+		let r = Math.sign(t.y - e.y), a = Math.min(6, Math.abs(t.y - e.y) / 4), o = {
+			x: n.sideX,
+			y: e.y + r * a
+		}, s = {
+			x: n.sideX,
+			y: t.y - r * a
+		};
+		return [
+			[
+				{
+					x: e.x,
+					y: e.y
+				},
+				{
+					x: n.sideX,
+					y: e.y
+				},
+				{
+					x: n.sideX,
+					y: e.y + r * a / 2
+				},
+				o
+			],
+			[
+				o,
+				{
+					x: n.sideX,
+					y: o.y + (s.y - o.y) / 3
+				},
+				{
+					x: n.sideX,
+					y: o.y + 2 * (s.y - o.y) / 3
+				},
+				s
+			],
+			[
+				s,
+				{
+					x: n.sideX,
+					y: t.y - r * a / 2
+				},
+				{
+					x: n.sideX,
+					y: t.y
+				},
+				i
+			]
+		];
+	}
+	let a = (r.top + r.bottom) / 2, o = a - e.y, s = {
+		x: n.sideX,
+		y: a
+	};
+	return [[
+		{
+			x: e.x,
+			y: e.y
+		},
+		{
+			x: n.sideX,
+			y: e.y
+		},
+		{
+			x: n.sideX,
+			y: a - o * .6
+		},
+		s
+	], [
+		s,
+		{
+			x: n.sideX,
+			y: a + o * .6
+		},
+		{
+			x: n.sideX,
+			y: t.y
+		},
+		i
+	]];
+}
+// src/lib/waveform/arc-clearance.js
+function ae(e, t, n, r, i) {
+	if (e.signalIndex === t.signalIndex) return (e) => r.reduce((t, n) => t + (e.sideX >= n.left - 2 && e.sideX <= n.right + 2 ? n.bottom - n.top : 0), 0);
+	let a = Math.min(e.signalIndex, t.signalIndex), o = Math.max(e.signalIndex, t.signalIndex), s = [...n.filter((e) => e.index >= a && e.index <= o).flatMap((e) => e.xs), ...i];
+	return (e) => {
+		let t = 0;
+		for (let n of s) t += Math.max(0, 2 - Math.abs(e.sideX - n));
+		for (let n of r) e.sideX >= n.left - 2 && e.sideX <= n.right + 2 && (t += n.bottom - n.top);
+		return t;
+	};
+}
+// src/lib/waveform/link-label-layout.js
+var B = (e, t, n, r) => ({
+	x: e,
+	y: t,
+	width: n,
+	height: r
+}), V = (e) => {
+	let t = e.map((e) => e.x), n = e.map((e) => e.y);
+	return B(Math.min(...t), Math.min(...n), Math.max(...t) - Math.min(...t), Math.max(...n) - Math.min(...n));
+}, H = (e, t, n = 4) => e.x + e.width + n > t.x && t.x + t.width + n > e.x && e.y + e.height + n > t.y && t.y + t.height + n > e.y, U = (e, t) => ({
+	x: (e.x + t.x) / 2,
+	y: (e.y + t.y) / 2
+});
+function W(e, t = 6) {
+	if (!t) return [V(e)];
+	let [n, r, i, a] = e, o = U(n, r), s = U(r, i), c = U(i, a), l = U(o, s), u = U(s, c), d = U(l, u);
+	return [...W([
+		n,
+		o,
+		l,
+		d
+	], t - 1), ...W([
+		d,
+		u,
+		c,
+		a
+	], t - 1)];
+}
+var G = (e) => B(e.x, e.y - 12, e.width, e.height ?? 16), K = (e) => B(Math.min(e.x1, e.x2), e.y - 10, Math.abs(e.x2 - e.x1), 14);
+function oe(e, t, n) {
+	let r = Array.from({ length: t }, () => []), i = e.some((e) => e.route === "arc");
+	for (let t of e) {
+		if (t.route === "rail" || !t.labelText && t.link.delay === void 0) continue;
+		let e = n(t.a.t), a = n(t.b.t), o = (e + a) / 2, s = Math.min(t.labelText ? o - t.labelWidth / 2 : Infinity, t.link.delay === void 0 ? Infinity : Math.min(e, a)), c = Math.max(t.labelText ? o + t.labelWidth / 2 : -Infinity, t.link.delay === void 0 ? -Infinity : Math.max(e, a)), l = Math.max(1, Math.ceil(((t.labelHeight ?? 16) + (t.link.delay === void 0 ? 0 : 18)) / 36)), u = i ? r[t.gutter].length : 0;
+		for (; !i && Array.from({ length: l }, (e, n) => r[t.gutter][u + n] ?? []).some((e) => e.some(([e, t]) => !(c + 8 <= e || t + 8 <= s)));) u++;
+		i && (t.annotationRow = u);
+		for (let e = 0; e < l; e++) r[t.gutter][u + e] ??= [], r[t.gutter][u + e].push([s, c]);
+	}
+	return r.map((e) => e.length);
+}
+function se(e, t, n, r = !1) {
+	let i = e.some((e) => e.route === "arc"), a = !r && i, o = e.map((e) => ({
+		bounds: V(e.points),
+		boxes: e.pathKind === "polyline" ? e.points.slice(1).map((t, n) => V([t, e.points[n]])) : (e.curves ?? [e.points]).flatMap((e) => W(e))
+	})), s = e.map((e) => V(e.arrow.points)), c = e.filter((e) => e.route === "rail").flatMap((e) => e.dimension ? [K(e.dimension)] : []);
+	for (let r of e) {
+		if (r.route === "rail" || !r.label && !r.dimension) continue;
+		let e = t[r.gutter], l = r.label?.width ?? 0, u = o.filter((t) => t.bounds.y + t.bounds.height >= e.top - 4 && t.bounds.y <= e.bottom + 4).flatMap((e) => e.boxes), d = r.samples.map((e) => e.x), f = Math.min(...d), p = Math.max(...d), m = Math.max(n + 3, (f + p - l) / 2), h = Math.max(p, r.from.x, r.to.x) + 4, g = Math.max(n + 3, f - l - 4), _;
+		for (let t of r.route === "arc" ? [
+			"center",
+			"left",
+			"right",
+			"shift"
+		] : [
+			"center",
+			"right",
+			"left",
+			"shift"
+		]) {
+			for (let n = r.annotationRow ?? 0; n < e.trackCount && !_; n++) for (let o of [
+				"above",
+				"below",
+				...n === e.trackCount - 1 ? ["bottom"] : []
+			]) {
+				let l = o !== "above", d = e.top + n * 36, v = r.label ? {
+					...r.label,
+					x: t === "center" ? m : t === "left" ? g : h,
+					y: o === "bottom" ? e.bottom - 5 - (r.label.height ?? 16) + 16 : d + (l ? 30 : 14)
+				} : void 0, y = r.dimension ? {
+					...r.dimension,
+					y: d + (l ? 10 : 36 + (r.label?.height ?? 16) - 16)
+				} : void 0;
+				if (v && (v.y - 12 < e.top || v.y + 4 + (v.height ?? 16) - 16 > e.bottom - 1)) continue;
+				let b = y ? K(y) : void 0;
+				if (b && c.some((e) => H(b, e))) continue;
+				if (v && t === "shift" && i) {
+					let e = G(v), t = [...[...u, ...s].map((e) => ({
+						b: e,
+						gap: 2
+					})), ...[...c, ...b ? [b] : []].map((e) => ({
+						b: e,
+						gap: 4
+					}))].filter(({ b: t, gap: n }) => e.y + e.height + n > t.y && t.y + t.height + n > e.y).sort((e, t) => e.b.x - t.b.x);
+					for (let { b: e, gap: n } of t) H(G(v), e, n) && (v.x = e.x + e.width + n + .01);
+				}
+				if (v && t === "shift" && !i) {
+					let e = G(v), t = [
+						...u,
+						...s,
+						...c,
+						...b ? [b] : []
+					].filter((t) => e.y + e.height + 4 > t.y && t.y + t.height + 4 > e.y).sort((e, t) => e.x - t.x);
+					for (let e of t) H(G(v), e) && (v.x = e.x + e.width + 8);
+				}
+				let x = v ? G(v) : void 0;
+				if (!(a && x && Math.max(0, x.x - p, f - x.x - x.width) > 16) && !(x && [...u, ...s].some((e) => H(x, e, 2)) || x && [...c, ...b ? [b] : []].some((e) => H(x, e)))) {
+					_ = {
+						label: v,
+						dimension: y,
+						row: n,
+						placement: t
+					};
+					break;
+				}
+			}
+			if (_) break;
+		}
+		if (!_) return r.gutter;
+		if (r.label = _.label, r.dimension = _.dimension, r.row = _.row, r.labelPlacement = _.placement, _.label) {
+			let e = Math.max(0, _.label.x - p, f - _.label.x - _.label.width);
+			e > 16 && (r.labelClearance = {
+				reason: "no-nearby-space",
+				gap: e
+			}), c.push(G(_.label));
+		}
+		_.dimension && c.push(K(_.dimension));
+	}
+}
 // src/lib/waveform/link-layout.js
-var B = 36, re = (e) => z(e.replace(/\s/g, " ")).width;
-function ie(e, { from: t, to: n, left: r, right: i, top: a, laneHeight: o, pixelsPerTick: s, linkRoute: c }) {
+var q = 36;
+function ce(e, t, n, r, i) {
+	let a = t - e;
+	if (a && Math.abs(a) <= 4) return;
+	if (!a) {
+		let a = 16 + n * 8, o = i - e >= e - r ? 1 : -1, s = e + o * a;
+		return s < r || s > i ? void 0 : {
+			x1: s,
+			x2: s,
+			end: t + o * 2,
+			arrowX: -o
+		};
+	}
+	let o = Math.sign(a), s = t - o * 2, c = Math.abs(s - e) / 2 + n * 6, l = e + o * c, u = s - o * c;
+	if (!(Math.min(e, s, l, u) < r || Math.max(e, s, l, u) > i)) return {
+		x1: l,
+		x2: u,
+		end: s,
+		arrowX: o
+	};
+}
+function le(e) {
+	return Array.from({ length: 65 }, (t, n) => {
+		let r = n / 64, i = 1 - r, a = [
+			i * i * i,
+			3 * i * i * r,
+			3 * i * r * r,
+			r * r * r
+		];
+		return {
+			x: e.reduce((e, t, n) => e + t.x * a[n], 0),
+			y: e.reduce((e, t, n) => e + t.y * a[n], 0)
+		};
+	});
+}
+var J = (e) => R(e.replace(/\s/g, " ")).width;
+function ue(e, t) {
+	let n = e.delay === void 0 ? "" : `${e.delay} ${/^\d/.test(t.timescale) ? "× " : ""}${t.timescale}`;
+	return [e.label, n].filter((e) => e !== void 0 && e !== "").join(" · ");
+}
+function de(e, t) {
+	let n = [], r = "";
+	for (let i of e.split(/\s+/)) {
+		r && J(r + " " + i) > t && (n.push(r), r = "");
+		for (let e of i) J(r + e) > t && r && (n.push(r), r = ""), r += e;
+		r += " ";
+	}
+	return r.trim() && n.push(r.trimEnd()), n.map((e) => e.trimEnd());
+}
+function fe(e, { from: t, to: n, left: r, right: i, top: a, laneHeight: o, pixelsPerTick: s, linkRoute: c }) {
 	let l = /* @__PURE__ */ new Map();
 	e.signals.forEach((e, r) => e.changes.forEach(([i, , a], o) => {
 		o && a && i >= t && i <= n && l.set(a, {
@@ -502,138 +822,261 @@ function ie(e, { from: t, to: n, left: r, right: i, top: a, laneHeight: o, pixel
 			t: i
 		});
 	}));
-	let u = Array(e.signals.length ? Math.max(1, e.signals.length - 1) : 0).fill(0), d = [];
+	let u = (e) => r + (e - t) * s, d = Array(e.signals.length ? Math.max(1, e.signals.length - 1) : 0).fill(0), f = [], p = [];
 	for (let [t, n] of (e.links ?? []).entries()) {
-		let r = l.get(n.from), i = l.get(n.to);
-		if (!r || !i) continue;
-		let a = Math.abs(r.signalIndex - i.signalIndex), o = r.signalIndex < i.signalIndex ? i.signalIndex - 1 : Math.min(i.signalIndex, Math.max(0, e.signals.length - 2)), s = c === "rail" ? "forced" : a > 3 ? "distance" : u[o] >= 8 ? "tracks" : void 0, f = c === "local" || !s ? "local" : "rail", p = f === "local" ? u[o]++ : void 0;
-		p >= 32 && m("render.links", "local gutter exceeds 32 tracks; use auto or rail"), d.push({
+		let a = l.get(n.from), o = l.get(n.to);
+		if (!a || !o) continue;
+		let s = Math.abs(a.signalIndex - o.signalIndex), m = a.signalIndex < o.signalIndex ? o.signalIndex - 1 : Math.min(o.signalIndex, Math.max(0, e.signals.length - 2)), h = ce(u(a.t), u(o.t), d[m], r, i), g = s === 1 && h && d[m] < 8, _ = c === "rail" ? "rail" : g ? "local" : "arc", v;
+		if (_ === "arc") {
+			let e = p.filter((e) => [e.a.t, e.b.t].some((e) => e === a.t || e === o.t)).map((e) => e.bow.sideX);
+			v = z(u(a.t), u(o.t), s, e, r, i), v ? (m = s ? Math.floor((a.signalIndex + o.signalIndex - 1) / 2) : m, p.push({
+				a,
+				b: o,
+				bow: v
+			})) : _ = "rail";
+		}
+		let y = _ === "rail" ? c === "rail" ? "forced" : "arc-no-space" : void 0, b = _ === "rail" ? void 0 : d[m]++;
+		f.push({
 			index: t,
 			link: n,
-			route: f,
-			reason: f === "rail" ? s : void 0,
-			gutter: o,
-			track: p,
-			a: r,
-			b: i
+			route: _,
+			reason: _ === "rail" ? y : void 0,
+			gutter: m,
+			track: b,
+			a,
+			b: o,
+			controls: h,
+			bow: v,
+			labelText: ue(n, e),
+			labelWidth: J(ue(n, e))
 		});
 	}
-	let f = u.map((e) => e ? 16 + e * B : 0), p = [];
-	e.signals.forEach((e, t) => {
-		p.push(t ? p[t - 1] + o + Math.max(0, f[t - 1] - (o - 24)) : a + o / 2);
-	});
-	let h = p.length ? p.at(-1) + o / 2 : a;
-	p.length === 1 && u[0] && (h = Math.max(h, p[0] + 24 + f[0]));
-	let g = f.map((e, t) => ({
-		index: t,
-		trackCount: u[t],
-		top: (p[t] ?? a) + 12,
-		bottom: p[t + 1] === void 0 ? h : p[t + 1] - 12
-	})), _ = (e) => r + (e - t) * s, v = 0, y = 0, b = d.map((t) => {
-		let { link: n, route: r } = t, a = {
-			...t.a,
-			x: _(t.a.t),
-			y: p[t.a.signalIndex]
-		}, o = {
-			...t.b,
-			x: _(t.b.t),
-			y: p[t.b.signalIndex]
-		}, s, c, l, u = n.delay === void 0 ? "" : `${n.delay} ${/^\d/.test(e.timescale) ? "× " : ""}${e.timescale}`, d = [n.label, u].filter((e) => e !== void 0 && e !== "").join(" · "), f = re(d);
-		if (r === "local") c = g[t.gutter].top + 26 + t.track * B, s = [
-			{
-				x: a.x,
-				y: a.y
-			},
-			{
-				x: a.x,
-				y: c
-			},
-			{
-				x: o.x,
-				y: c
-			},
-			{
+	for (let e of f) if (e.route === "local" && e.labelText) {
+		if (new Set(f.filter((t) => t.route === "local" && t.labelText && t.gutter === e.gutter && t.link.to === e.link.to).map((e) => e.link.from)).size < 3) continue;
+		let t = z(u(e.a.t), u(e.b.t), 1, [], r, i, void 0, Math.min(144, e.labelWidth) + 12);
+		t && (e.dense = !0, e.bow = t, e.reason = "annotation-space");
+	}
+	for (let e of f) e.dense && (e.route = "arc");
+	if (f.some((e) => e.route === "arc")) for (let e of f) e.route !== "rail" && e.labelWidth > 144 && (e.lines = de(e.labelText, 144), e.labelWidth = Math.max(...e.lines.map(J)), e.labelHeight = 16 + (e.lines.length - 1) * 14);
+	let h = oe(f, d.length, u);
+	for (let e of f) e.route === "arc" && e.a.signalIndex === e.b.signalIndex && (h[e.gutter] = Math.max(1, h[e.gutter]));
+	let g = [...h];
+	function _(s = !1) {
+		let c = h.map((e) => e ? 16 + e * q : 0), l = [];
+		e.signals.forEach((e, t) => {
+			l.push(t ? l[t - 1] + o + Math.max(0, c[t - 1] - (o - 24)) : a + o / 2);
+		});
+		let p = l.length ? l.at(-1) + o / 2 : a;
+		l.length === 1 && d[0] && (p = Math.max(p, l[0] + 24 + c[0]));
+		let m = c.map((e, t) => ({
+			index: t,
+			trackCount: h[t],
+			linkCount: d[t],
+			top: (l[t] ?? a) + 12,
+			bottom: l[t + 1] === void 0 ? p : l[t + 1] - 12
+		})), g = e.signals.map((e, r) => ({
+			index: r,
+			y: l[r],
+			xs: e.changes.filter((e, r) => r && e[0] >= t && e[0] <= n).map((e) => u(e[0]))
+		})), _ = [];
+		if (e.grid) {
+			let { offset: r, ticksPerBit: i } = e.grid;
+			for (let e = r + Math.max(0, Math.ceil((t - r) / i)) * i; e <= n; e += i) _.push(u(e));
+		}
+		let v = m.filter((e) => f.filter((t) => t.dense && t.gutter === e.index && t.labelText).length > 1).map((e) => {
+			let t = f.filter((t) => t.dense && t.gutter === e.index && t.labelText);
+			return {
+				...e,
+				left: Math.min(...t.flatMap((e) => [u(e.a.t), u(e.b.t)])),
+				right: Math.max(...t.map((e) => Math.max(u(e.a.t), u(e.b.t)) + e.labelWidth + 8))
+			};
+		}), y = [], b = 0, x = 0, S = f.map((e) => {
+			let { link: t, route: n } = e, a = {
+				...e.a,
+				x: u(e.a.t),
+				y: l[e.a.signalIndex]
+			}, o = {
+				...e.b,
+				x: u(e.b.t),
+				y: l[e.b.signalIndex]
+			}, s, c, d, h, S, C = e.labelText, w = e.labelWidth;
+			if (n === "local") {
+				d = m[e.gutter].top + 26 + e.track * q;
+				let t = e.controls;
+				s = [
+					{
+						x: a.x,
+						y: a.y
+					},
+					{
+						x: t.x1,
+						y: a.y
+					},
+					{
+						x: t.x2,
+						y: o.y
+					},
+					{
+						x: t.end,
+						y: o.y
+					}
+				];
+			} else if (n === "arc") {
+				d = m[e.gutter].top + 26 + e.track * q;
+				let t = a.signalIndex === o.signalIndex ? [Math.min(a.y, m[e.gutter].top), Math.max(a.y, m[e.gutter].bottom)] : [Math.min(a.y, o.y) + 6, Math.max(a.y, o.y) - 6], n = y.filter((e) => [e.a.t, e.b.t].some((e) => e === a.t || e === o.t) || t[0] < e.extent[1] && e.extent[0] < t[1]).map((e) => e.bow.sideX), l = v.filter((e) => e.index > Math.min(a.signalIndex, o.signalIndex) && e.index + 1 < Math.max(a.signalIndex, o.signalIndex));
+				if (a.signalIndex === o.signalIndex) for (let t of f) {
+					if (t.route !== "local" || t.gutter !== e.gutter || !t.labelText) continue;
+					let n = Math.max(u(t.a.t), u(t.b.t)) + 4 + (t.a.t === t.b.t ? .75 * (16 + t.track * 8) : 0);
+					l.push({
+						left: n,
+						right: n + t.labelWidth + 8,
+						top: m[e.gutter].top,
+						bottom: m[e.gutter].bottom
+					});
+				}
+				S = z(a.x, o.x, Math.abs(a.signalIndex - o.signalIndex), n, r, i, ae(a, o, g, l, _), e.dense ? e.labelWidth + 12 : 0) ?? e.bow, y.push({
+					a,
+					b: o,
+					bow: S,
+					extent: t
+				}), c = ie(a, o, S, m[e.gutter]), s = c.flatMap((e, t) => t ? e.slice(1) : e);
+			} else {
+				let e = i + 16 + b++ * 10, n = a.y + 16, r = o.y + (o.y <= a.y ? 16 : -16);
+				s = [
+					{
+						x: a.x,
+						y: a.y
+					},
+					{
+						x: a.x,
+						y: n
+					},
+					{
+						x: e,
+						y: n
+					},
+					{
+						x: e,
+						y: r
+					},
+					{
+						x: o.x,
+						y: r
+					},
+					{
+						x: o.x,
+						y: o.y
+					}
+				], t.delay === void 0 ? (d = (n + r) / 2 + 8, h = e + 3) : d = p + 26 + x++ * q;
+			}
+			let T = t.delay === void 0 ? void 0 : {
+				x1: a.x,
+				x2: o.x,
+				y: d + 10,
+				delay: t.delay
+			}, E = C ? {
+				text: C,
+				width: w,
+				...e.lines ? {
+					lines: e.lines,
+					height: e.labelHeight
+				} : {},
+				x: h ?? (Math.abs(a.x - o.x) >= w + 8 ? (a.x + o.x - w) / 2 : Math.max(a.x, o.x) + 8),
+				y: d - 8
+			} : void 0, D = n === "local" ? {
+				x: e.controls.arrowX,
+				y: 0
+			} : n === "arc" ? {
+				x: -S.side,
+				y: 0
+			} : {
+				x: 0,
+				y: Math.sign(o.y - s.at(-2).y)
+			}, O = {
 				x: o.x,
 				y: o.y
-			}
-		];
-		else {
-			let e = i + 16 + v++ * 10, t = a.y + 16, r = o.y + (o.y <= a.y ? 16 : -16);
-			s = [
-				{
-					x: a.x,
-					y: a.y
-				},
-				{
-					x: a.x,
-					y: t
-				},
-				{
-					x: e,
-					y: t
-				},
-				{
-					x: e,
-					y: r
-				},
-				{
-					x: o.x,
-					y: r
-				},
-				{
-					x: o.x,
-					y: o.y
-				}
-			], n.delay === void 0 ? (c = (t + r) / 2 + 8, l = e + 3) : c = h + 26 + y++ * B;
+			}, k = {
+				x: O.x - D.x * 9,
+				y: O.y - D.y * 9
+			}, A = {
+				tip: O,
+				direction: D,
+				points: [
+					O,
+					{
+						x: k.x - D.y * 4.5,
+						y: k.y + D.x * 4.5
+					},
+					{
+						x: k.x + D.y * 4.5,
+						y: k.y - D.x * 4.5
+					}
+				]
+			};
+			return {
+				index: e.index,
+				link: t,
+				route: n,
+				reason: e.reason,
+				gutter: n === "rail" ? void 0 : e.gutter,
+				track: e.track,
+				...e.annotationRow === void 0 ? {} : { annotationRow: e.annotationRow },
+				from: a,
+				to: o,
+				points: s,
+				pathKind: n === "rail" ? "polyline" : c?.length > 1 ? "cubic-chain" : "cubic",
+				...c ? {
+					curves: c,
+					bow: S
+				} : {},
+				samples: n === "rail" ? s.map((e) => ({ ...e })) : c ? c.flatMap((e, t) => le(e).slice(+!!t)) : le(s),
+				arrow: A,
+				label: E,
+				dimension: T
+			};
+		}), C = se(S, m, r, s);
+		if (C !== void 0) return { failed: C };
+		let w = S.filter((e) => e.route !== "rail" && e.label).map((e) => e.label);
+		for (let e of S) {
+			let t = e.label;
+			if (!t || e.route !== "rail") continue;
+			let n = t.y - 12, r = t.y + 4, i = [];
+			for (let e of S) if (e.pathKind !== "polyline") {
+				let t = e.points.map((e) => e.x), a = e.points.map((e) => e.y);
+				Math.max(...a) >= n && Math.min(...a) <= r && i.push([Math.min(...t) - 4, Math.max(...t) + 4]);
+			} else e.points.slice(1).forEach((t, a) => {
+				let o = e.points[a];
+				Math.max(t.y, o.y) >= n && Math.min(t.y, o.y) <= r && i.push([Math.min(t.x, o.x) - 4, Math.max(t.x, o.x) + 4]);
+			});
+			for (let e of w) e.y + 4 >= n && e.y - 12 <= r && i.push([e.x - 4, e.x + e.width + 4]);
+			i.sort((e, t) => e[0] - t[0]);
+			for (let [e, n] of i) t.x <= n && t.x + t.width >= e && (t.x = n + 8);
+			w.push(t);
 		}
-		let m = n.delay === void 0 ? void 0 : {
-			x1: a.x,
-			x2: o.x,
-			y: c + 10,
-			delay: n.delay
-		}, b = d ? {
-			text: d,
-			width: f,
-			x: l ?? (Math.abs(a.x - o.x) >= f + 8 ? (a.x + o.x - f) / 2 : Math.max(a.x, o.x) + 8),
-			y: c - 8
-		} : void 0;
 		return {
-			index: t.index,
-			link: n,
-			route: r,
-			reason: t.reason,
-			gutter: r === "local" ? t.gutter : void 0,
-			track: t.track,
-			from: a,
-			to: o,
-			points: s,
-			label: b,
-			dimension: m
+			laneYs: l,
+			laneAreaBottom: p,
+			linkRoutes: S,
+			gutters: m,
+			footerHeight: x * q
 		};
-	}), x = [];
-	for (let e of b) {
-		let t = e.label;
-		if (!t) continue;
-		let n = t.y - 12, r = t.y + 4, i = [];
-		for (let e of b) e.points.slice(1).forEach((t, a) => {
-			let o = e.points[a];
-			Math.max(t.y, o.y) >= n && Math.min(t.y, o.y) <= r && i.push([Math.min(t.x, o.x) - 4, Math.max(t.x, o.x) + 4]);
-		});
-		for (let e of x) e.y + 4 >= n && e.y - 12 <= r && i.push([e.x - 4, e.x + e.width + 4]);
-		i.sort((e, t) => e[0] - t[0]);
-		for (let [e, n] of i) t.x <= n && t.x + t.width >= e && (t.x = n + 8);
-		x.push(t);
 	}
-	return {
-		laneYs: p,
-		laneAreaBottom: h,
-		linkRoutes: b,
-		gutters: g,
-		footerHeight: y * B
-	};
+	let v;
+	for (let e = 0; e <= f.length && (v = _(), v.failed !== void 0); e++) h[v.failed]++;
+	if (v.failed !== void 0 && (v = _(!0)), v.failed === void 0) {
+		let e = h.map((e, t) => Math.max(f.some((e) => e.route === "arc") ? g[t] : 0, ...v.linkRoutes.filter((e) => e.route !== "rail" && e.gutter === t && (e.label || e.dimension)).map((e) => Math.max(e.row + 1, Math.ceil((Math.max(e.label ? e.label.y + 4 + (e.label.height ?? 16) - 16 : -Infinity, e.dimension ? e.dimension.y + 4 : -Infinity) - v.gutters[t].top - 16) / 36)))));
+		if (e.some((e, t) => e < h[t])) {
+			let t = [...h];
+			h.splice(0, h.length, ...e);
+			let n = _(v.linkRoutes.some((e) => e.labelClearance));
+			n.failed === void 0 ? v = n : h.splice(0, h.length, ...t);
+		}
+		return v;
+	}
+	m("render.links", "annotation row allocation exceeded link count");
 }
 // src/lib/waveform/render.js
-function V(e, t = {}) {
+function pe(e, t = {}) {
 	h(t, [
 		"from",
 		"to",
@@ -657,11 +1100,11 @@ function V(e, t = {}) {
 		pixelsPerTick: o,
 		laneHeight: s,
 		labelWidth: c
-	})) (!Number.isFinite(t) || t < 1) && m(`options.${e}`, "expected a positive finite number");
+	})) (!Number.isFinite(t) || t <= 0) && m(`options.${e}`, "expected a positive finite number");
 	(s < 40 || c < 40) && m("options", "laneHeight and labelWidth must be at least 40");
 	let l = g(t.tickStep ?? 1, "options.tickStep", 1);
 	(Math.max(0, Math.floor(a / l) - Math.ceil(i / l) + 1) + (r.grid ? Math.max(0, Math.floor((a - r.grid.offset) / r.grid.ticksPerBit) - Math.max(0, Math.ceil((i - r.grid.offset) / r.grid.ticksPerBit)) + 1) : 0) > 1e4 || r.signals.length > 512 || (r.links?.length ?? 0) > 512 || (r.markers?.length ?? 0) > 2048) && m("render", "display limit exceeded; use a shorter time window or larger tickStep");
-	let u = c, d = u + (a - i) * o, f = ie(r, {
+	let u = c, d = u + (a - i) * o, f = fe(r, {
 		from: i,
 		to: a,
 		left: u,
@@ -670,7 +1113,7 @@ function V(e, t = {}) {
 		laneHeight: s,
 		pixelsPerTick: o,
 		linkRoute: n
-	}), p = Math.max(0, ...(r.markers ?? []).map((e) => z((e.label ?? "").replace(/\s/g, " ")).width)), _ = Math.max(d + Math.max(32, p) + 16, 24 + z(r.title).width, ...f.linkRoutes.map((e) => e.label ? e.label.x + e.label.width + 16 : Math.max(...e.points.map((e) => e.x)) + 16)), v = f.laneAreaBottom + f.footerHeight + 32, y = v - 16, b = (e) => u + (e - i) * o, S = r.signals.map((e, t) => {
+	}), p = Math.max(0, ...(r.markers ?? []).map((e) => R((e.label ?? "").replace(/\s/g, " ")).width)), _ = Math.max(f.linkRoutes.some((e) => e.route === "arc") ? Math.max(d + 32, ...(r.markers ?? []).filter((e) => e.label !== void 0 && (e.t ?? e.to) >= i && (e.t ?? e.from) <= a).map((e) => u + (Math.max(e.t ?? e.from, i) - i) * o + R(e.label.replace(/\s/g, " ")).width + 19)) : d + Math.max(32, p) + 16, 24 + R(r.title).width, ...f.linkRoutes.map((e) => e.label ? e.label.x + e.label.width + 16 : Math.max(...e.points.map((e) => e.x)) + 16)), v = f.laneAreaBottom + f.footerHeight + 32, y = v - 16, b = (e) => u + (e - i) * o, S = r.signals.map((e, t) => {
 		let n = f.laneYs[t], o = e.changes.flatMap((t, n) => {
 			let o = Math.max(i, t[0]), s = Math.min(a, e.changes[n + 1]?.[0] ?? r.length);
 			return o < s ? [{
@@ -696,9 +1139,9 @@ function V(e, t = {}) {
 	let C = [], w = (r.markers ?? []).filter((e) => e.label !== void 0 && (e.t ?? e.to) >= i && (e.t ?? e.from) <= a).map((e) => ({
 		id: e.id,
 		x: b(Math.max(e.t ?? e.from, i)) + 3,
-		width: z(e.label.replace(/\s/g, " ")).width
+		width: R(e.label.replace(/\s/g, " ")).width
 	})).sort((e, t) => e.x - t.x).map((e) => {
-		let t = C.findIndex((t) => t + 8 <= e.x);
+		let t = f.linkRoutes.some((e) => e.route === "arc") ? C.length : C.findIndex((t) => t + 8 <= e.x);
 		return t < 0 && (t = C.length), C[t] = e.x + e.width, {
 			...e,
 			row: t,
@@ -718,14 +1161,15 @@ function V(e, t = {}) {
 		height: T,
 		laneHeight: s,
 		lanes: S,
+		lanesBottom: f.laneAreaBottom,
 		plotBottom: y,
 		markerLabels: w,
 		linkRoutes: f.linkRoutes,
 		gutters: f.gutters
 	};
 }
-function H(e, t = {}) {
-	let n = V(e, t), r = R(t.idPrefix ?? "blockflow-waveform"), i = (e) => n.left + (e - n.from) * n.pixelsPerTick, a = (e, t, n, r = "") => `<text x="${t}" y="${n}" ${r}>${R(String(e))}</text>`, o = [
+function me(e, t = {}) {
+	let n = pe(e, t), r = L(t.idPrefix ?? "blockflow-waveform"), i = (e) => n.left + (e - n.from) * n.pixelsPerTick, a = (e, t, n, r = "") => `<text x="${t}" y="${n}" ${r}>${L(String(e))}</text>`, o = [
 		`<svg xmlns="http://www.w3.org/2000/svg" width="${n.width}" height="${n.height}" viewBox="0 0 ${n.width} ${n.height}" font-family="monospace" font-size="12">`,
 		`<rect width="${n.width}" height="${n.height}" fill="#ffffff"/>`,
 		`<defs><clipPath id="${r}-lane-labels"><rect width="${n.left - 8}" height="${n.height}"/></clipPath></defs>`,
@@ -737,43 +1181,48 @@ function H(e, t = {}) {
 		let { ticksPerBit: e, offset: t } = n.document.grid;
 		for (let r = Math.max(0, Math.ceil((n.from - t) / e)); t + r * e <= n.to; r++) {
 			let s = t + r * e;
-			o.push(`<path data-role="bit-grid" data-bit="${r}" data-t="${s}" d="M ${i(s)} 32 V ${n.plotBottom}" stroke="#8da0b8" stroke-dasharray="4 3"/>`, a(`bit ${r}`, i(s) + 3, 34));
+			o.push(`<path data-role="bit-grid" data-bit="${r}" data-t="${s}" d="M ${i(s)} 32 V ${n.plotBottom}" stroke="#8da0b8" stroke-dasharray="4 3"/>`, a(`${n.document.grid.label ?? "bit"} ${r}`, i(s) + 3, 34));
 		}
 	}
 	n.lanes.forEach((e, t) => {
 		let n = e.style?.color ?? "#2457a6";
-		o.push(`<g data-signal="${R(e.id)}" data-role="waveform-lane"${e.port ? ` data-port="${R(e.port)}"` : ""}>`, a(e.scope ? `${e.scope}/${e.label}` : e.label, 12, e.y + 4, `data-role="signal-label" clip-path="url(#${r}-lane-labels)"`)), e.segments.forEach((i, s) => {
+		o.push(`<g data-signal="${L(e.id)}" data-role="waveform-lane"${e.port ? ` data-port="${L(e.port)}"` : ""}>`, a(e.scope ? `${e.scope}/${e.label}` : e.label, 12, e.description ? e.y - 4 : e.y + 4, `data-role="signal-label" clip-path="url(#${r}-lane-labels)"`)), e.description && o.push(a(e.description, 12, e.y + 12, `data-role="signal-description" font-size="10" fill="#64748b" clip-path="url(#${r}-lane-labels)"`)), e.segments.forEach((i, s) => {
 			let { x1: c, x2: l, value: u, from: d, to: f } = i, p = `${r}-segment-${t}-${s}`;
-			if (o.push(`<g data-role="value-segment" data-signal="${R(e.id)}" data-from="${d}" data-to="${f}">`), e.width === 1 && (u === 0 || u === 1)) o.push(`<path d="M ${c} ${e.y + (u ? -12 : 12)} H ${l}" fill="none" stroke="${n}" stroke-width="2"/>`);
+			if (o.push(`<g data-role="value-segment" data-signal="${L(e.id)}" data-from="${d}" data-to="${f}">`), e.width === 1 && (u === 0 || u === 1)) o.push(`<path d="M ${c} ${e.y + (u ? -12 : 12)} H ${l}" fill="none" stroke="${n}" stroke-width="2"/>`);
 			else {
 				let t = Math.min(6, (l - c) / 3), r = u === "x" ? "#ffeded" : u === "z" ? "#eef0ff" : "#eef5ff";
 				o.push(`<path d="M ${c} ${e.y} L ${c + t} ${e.y - 12} H ${l - t} L ${l} ${e.y} L ${l - t} ${e.y + 12} H ${c + t} Z" fill="${r}" stroke="${n}"${u === "z" ? " stroke-dasharray=\"3 3\"" : ""}/>`), o.push(`<defs><clipPath id="${p}"><rect x="${c}" y="${e.y - 12}" width="${l - c}" height="24"/></clipPath></defs>`, a(u, (c + l) / 2, e.y + 4, `text-anchor="middle" clip-path="url(#${p})" data-role="segment-value"`));
 			}
 			o.push("</g>");
 		});
-		for (let t of e.edges) o.push(`<path data-edge="${R(e.id + ":" + t.t)}"${t.id ? ` data-edge-id="${R(t.id)}"` : ""} data-signal="${R(e.id)}" data-t="${t.t}" d="M ${t.x} ${e.y - 12} V ${e.y + 12}" stroke="${n}" stroke-width="2"/>`);
+		for (let t of e.edges) o.push(`<path data-edge="${L(e.id + ":" + t.t)}"${t.id ? ` data-edge-id="${L(t.id)}"` : ""} data-signal="${L(e.id)}" data-t="${t.t}" d="M ${t.x} ${e.y - 12} V ${e.y + 12}" stroke="${n}" stroke-width="2"/>`);
 		o.push("</g>");
 	});
+	let s = [];
 	for (let e of n.linkRoutes) {
-		let { link: t, points: n, label: r, dimension: i } = e, s = n.at(-1), c = n.at(-2), l = s.y > c.y ? 1 : -1;
-		if (o.push(`<g data-link="${R(t.from + " -> " + t.to)}" data-from-edge="${R(t.from)}" data-to-edge="${R(t.to)}" data-route="${e.route}">`, `<path data-role="link-path" d="${n.map((e, t) => `${t ? "L" : "M"} ${e.x} ${e.y}`).join(" ")}" fill="none" stroke="#9b4d15"/>`, `<polygon data-role="link-arrow" points="${s.x},${s.y} ${s.x - 4},${s.y - l * 7} ${s.x + 4},${s.y - l * 7}" fill="#9b4d15"/>`), i) {
-			let { x1: e, x2: t, y: n, delay: r } = i, a = Math.min(e, t), s = Math.max(e, t), c = Math.min(3, (s - a) / 3);
-			o.push(`<g data-role="delay-dimension" data-delay="${r}" stroke="#9b4d15" stroke-width="0.7" fill="none">`, `<path d="M ${e} ${n - 10} V ${n + 4} M ${t} ${n - 10} V ${n + 4} M ${a} ${n} H ${s}"/>`), c && o.push(`<path d="M ${a + c} ${n - 2} L ${a} ${n} L ${a + c} ${n + 2} M ${s - c} ${n - 2} L ${s} ${n} L ${s - c} ${n + 2}"/>`), o.push("</g>");
+		let { link: t, points: n, label: r, dimension: i, arrow: o } = e, c = e.pathKind === "polyline" ? n.map((e, t) => `${t ? "L" : "M"} ${e.x} ${e.y}`).join(" ") : `M ${n[0].x} ${n[0].y} ${(e.curves ?? [n]).map((e) => `C ${e.slice(1).map((e) => `${e.x} ${e.y}`).join(" ")}`).join(" ")}`;
+		if (s.push(`<g data-link="${L(t.from + " -> " + t.to)}" data-from-edge="${L(t.from)}" data-to-edge="${L(t.to)}" data-route="${e.route}">`), t.description !== void 0 && s.push(`<title>${L(t.description)}</title>`), e.route === "arc" && s.push(`<path data-role="link-halo" d="${c}" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" pointer-events="none"/>`), s.push(`<path data-role="link-path" d="${c}" fill="none" stroke="#c2410c" stroke-width="1.6"/>`, `<polygon data-role="link-arrow" points="${o.points.map((e) => `${e.x},${e.y}`).join(" ")}" fill="#c2410c"/>`), i) {
+			let { x1: e, x2: t, y: n, delay: r } = i, a = Math.min(e, t), o = Math.max(e, t), c = Math.min(3, (o - a) / 3);
+			s.push(`<g data-role="delay-dimension" data-delay="${r}" stroke="#c2410c" stroke-width="0.7" stroke-opacity="0.55" fill="none">`, `<path d="M ${e} ${n - 10} V ${n + 4} M ${t} ${n - 10} V ${n + 4} M ${a} ${n} H ${o}"/>`), c && s.push(`<path d="M ${a + c} ${n - 2} L ${a} ${n} L ${a + c} ${n + 2} M ${o - c} ${n - 2} L ${o} ${n} L ${o - c} ${n + 2}"/>`), s.push("</g>");
 		}
-		r && o.push(a(r.text, r.x, r.y, "data-role=\"link-label\"")), o.push("</g>");
+		if (r) {
+			let t = e.labelPlacement === "center" ? "middle" : e.labelPlacement === "left" ? "end" : void 0, n = r.x + (t === "middle" ? r.width / 2 : t === "end" ? r.width : 0);
+			r.lines ? s.push(`<text x="${n}" y="${r.y}" data-role="link-label" fill="#c2410c"${t ? ` text-anchor="${t}"` : ""}>${r.lines.map((e, t) => `<tspan x="${n}" y="${r.y + t * 14}">${L(e)}</tspan>`).join("")}</text>`) : s.push(a(r.text, n, r.y, `data-role="link-label" fill="#c2410c"${t ? ` text-anchor="${t}"` : ""}`));
+		}
+		s.push("</g>");
 	}
-	let s = new Map(n.markerLabels.map((e) => [e.id, e]));
+	let c = new Map(n.markerLabels.map((e) => [e.id, e]));
 	for (let e of n.document.markers ?? []) {
 		let t = e.t ?? e.from, r = e.t ?? e.to;
 		if (r < n.from || t > n.to) continue;
-		o.push(`<g data-marker="${R(e.id)}">`), e.t === void 0 ? o.push(`<rect x="${i(Math.max(t, n.from))}" y="${n.top - 4}" width="${i(Math.min(r, n.to)) - i(Math.max(t, n.from))}" height="${n.plotBottom - n.top + 4}" fill="#fef08a" fill-opacity="0.2"/>`) : o.push(`<path d="M ${i(t)} 36 V ${n.plotBottom}" stroke="#be185d" stroke-dasharray="3 3"/>`);
-		let c = s.get(e.id);
-		c && o.push(a(e.label, c.x, c.y, "data-role=\"marker-label\"")), o.push("</g>");
+		o.push(`<g data-marker="${L(e.id)}">`), e.t === void 0 ? o.push(`<rect x="${i(Math.max(t, n.from))}" y="${n.top - 4}" width="${i(Math.min(r, n.to)) - i(Math.max(t, n.from))}" height="${n.plotBottom - n.top + 4}" fill="#fef08a" fill-opacity="0.2"/>`) : o.push(`<path d="M ${i(t)} 36 V ${n.plotBottom}" stroke="#be185d" stroke-dasharray="3 3"/>`);
+		let s = c.get(e.id);
+		s && o.push(a(e.label, s.x, s.y, "data-role=\"marker-label\"")), o.push("</g>");
 	}
-	return o.push("</svg>"), o.join("\n");
+	return o.push(...s), o.push("</svg>"), o.join("\n");
 }
 // src/lib/waveform/vcd.js
-var ae = {
+var he = {
 	s: 1000000000000000n,
 	ms: 1000000000000n,
 	us: 1000000000n,
@@ -781,18 +1230,18 @@ var ae = {
 	ps: 1000n,
 	fs: 1n
 };
-function U(e) {
+function Y(e) {
 	typeof e != "string" && m("timescale", "expected text");
 	let t = /^(1|10|100)(s|ms|us|ns|ps|fs)$/.exec(e.replace(/\s+/g, ""));
-	return t || m("timescale", "expected a VCD timescale such as 1ns or 10ps"), BigInt(t[1]) * ae[t[2]];
+	return t || m("timescale", "expected a VCD timescale such as 1ns or 10ps"), BigInt(t[1]) * he[t[2]];
 }
-function W(e, t = {}) {
-	return K(e, t, !1);
+function ge(e, t = {}) {
+	return ve(e, t, !1);
 }
-function G(e, t = {}) {
-	return K(e, t, !0);
+function _e(e, t = {}) {
+	return ve(e, t, !0);
 }
-function K(e, t, n) {
+function ve(e, t, n) {
 	h(t, n ? [
 		"maxBytes",
 		"maxDeclarations",
@@ -833,7 +1282,7 @@ function K(e, t, n) {
 			continue;
 		}
 		if (b === "$timescale") {
-			T && m("vcd", "timescale after definitions"), w = y().join(""), U(w);
+			T && m("vcd", "timescale after definitions"), w = y().join(""), Y(w);
 			continue;
 		}
 		if (b === "$scope") {
@@ -925,7 +1374,7 @@ function K(e, t, n) {
 	if (s) for (let e of s) c.has(e) || m("options.signals", "unknown VCD name " + e);
 	let k = g(t.from ?? 0, "options.from"), A = g(t.to ?? Math.max(1, S), "options.to", 1);
 	(k >= A || A > Math.max(1, S)) && m("options.to", "expected from < to within recorded duration");
-	let j = t.timescale ?? w, M = j === w ? 1n : U(w), N = j === w ? 1n : U(j);
+	let j = t.timescale ?? w, M = j === w ? 1n : Y(w), N = j === w ? 1n : Y(j);
 	function P(e) {
 		let t = BigInt(e) * M;
 		return t % N && m("options.timescale", "conversion produces fractional ticks"), g(Number(t / N), "converted time");
@@ -955,24 +1404,24 @@ function K(e, t, n) {
 	});
 }
 // src/agent-kit/edit-file.js
-function q(e, t) {
+function ye(e, t) {
 	try {
 		return JSON.parse(e.replace(/^\uFEFF/, ""));
 	} catch (e) {
 		throw Error(t + ": " + e.message, { cause: e });
 	}
 }
-function oe(e, t) {
+function be(e, t) {
 	let n = t.match(/\n([ \t]+)"/)?.[1] ?? (t.includes("\n") ? 2 : void 0), r = t.includes("\r\n") ? "\r\n" : "\n";
 	return (t.startsWith("﻿") ? "﻿" : "") + JSON.stringify(e, null, n).replaceAll("\n", r) + (t.endsWith("\n") ? r : "");
 }
-async function se(e, r, s) {
+async function xe(e, r, s) {
 	let l = e + ".blockflow-edit.lock", u = await t(l, "wx");
 	try {
 		let l = e + "." + c() + ".tmp", u = await t(l, "wx", (await a(e)).mode);
 		try {
 			try {
-				await u.writeFile(oe(s, r), "utf8");
+				await u.writeFile(be(s, r), "utf8");
 			} finally {
 				await u.close();
 			}
@@ -988,8 +1437,8 @@ async function se(e, r, s) {
 	}
 }
 // src/agent-kit/waveform-edit.js
-var J = "waveform-agent-kit-23be7e737990fd0d41d1";
-function Y(e) {
+var Se = "waveform-agent-kit-b6422026e5aae5c7498e";
+function Ce(e) {
 	let t = x(e);
 	return {
 		document: t,
@@ -1021,17 +1470,17 @@ async function X(t, n, a) {
 		});
 	}
 }
-var Z = "Usage:\n  node waveform-edit.mjs inspect waveform.json\n  node waveform-edit.mjs check waveform.json\n  node waveform-edit.mjs apply waveform.json --ops ops.json [--allow-problems] [--write]\n  node waveform-edit.mjs export waveform.json -o out.svg [--format svg|json] [--from N --to N --tick-step N] [--link-route auto|local|rail]\n  node waveform-edit.mjs vcd-list capture.vcd [--max-bytes N --max-declarations N --max-changes N]\n  node waveform-edit.mjs import-vcd capture.vcd [-o out.json] [--signals top.clk,top.data] [--from N --to N --timescale 1ns]\n  node waveform-edit.mjs --help | --version\napply (alias: edit) previews {diff,problems}; only --write replaces a validated waveform.\n--ops - reads JSON operations from stdin. --allow-problems permits draft diagnostics.\nexport/import-vcd -o - writes only the exported data to stdout. Source files are protected.", Q = { type: "string" }, ce = { type: "boolean" }, $ = {
+var Z = "Usage:\n  node waveform-edit.mjs inspect waveform.json\n  node waveform-edit.mjs check waveform.json\n  node waveform-edit.mjs apply waveform.json --ops ops.json [--allow-problems] [--write]\n  node waveform-edit.mjs export waveform.json -o out.svg [--format svg|json] [--from N --to N --tick-step N] [--link-route auto|local|rail]\n  node waveform-edit.mjs vcd-list capture.vcd [--max-bytes N --max-declarations N --max-changes N]\n  node waveform-edit.mjs import-vcd capture.vcd [-o out.json] [--signals top.clk,top.data] [--from N --to N --timescale 1ns]\n  node waveform-edit.mjs --help | --version\napply (alias: edit) previews {diff,problems}; only --write replaces a validated waveform.\n--ops - reads JSON operations from stdin. --allow-problems permits draft diagnostics.\nexport/import-vcd -o - writes only the exported data to stdout. Source files are protected.", Q = { type: "string" }, we = { type: "boolean" }, $ = {
 	"max-bytes": Q,
 	"max-declarations": Q,
 	"max-changes": Q
-}, le = {
+}, Te = {
 	inspect: {},
 	check: {},
 	apply: {
 		ops: Q,
-		write: ce,
-		"allow-problems": ce
+		write: we,
+		"allow-problems": we
 	},
 	export: {
 		output: {
@@ -1063,7 +1512,7 @@ var Z = "Usage:\n  node waveform-edit.mjs inspect waveform.json\n  node waveform
 		"max-signals": Q
 	}
 };
-function ue(e, t) {
+function Ee(e, t) {
 	let n = {};
 	for (let r of t) if (e[r] !== void 0) {
 		let t = r.replace(/-([a-z])/g, (e, t) => t.toUpperCase()), i = e[r];
@@ -1080,26 +1529,26 @@ function ue(e, t) {
 	}
 	return n;
 }
-async function de(e) {
+async function De(e) {
 	if (e.length === 1 && [
 		"--help",
 		"-h",
 		"--version"
 	].includes(e[0])) {
-		console.log(e[0] === "--version" ? J : Z);
+		console.log(e[0] === "--version" ? Se : Z);
 		return;
 	}
 	let [t, ...i] = e;
-	if (t === "edit" && (t = "apply"), !Object.hasOwn(le, t)) throw Error(Z);
+	if (t === "edit" && (t = "apply"), !Object.hasOwn(Te, t)) throw Error(Z);
 	let { values: a, positionals: o } = f({
 		args: i,
 		allowPositionals: !0,
-		options: le[t]
+		options: Te[t]
 	});
 	if (o.length !== 1) throw Error("Expected one input filename\n" + Z);
 	let s = await r(o[0]), c = await n(s, "utf8");
 	if (t === "vcd-list" || t === "import-vcd") {
-		let e = ue(a, [...Object.keys($), ...t === "import-vcd" ? [
+		let e = Ee(a, [...Object.keys($), ...t === "import-vcd" ? [
 			"max-signals",
 			"from",
 			"to",
@@ -1107,12 +1556,12 @@ async function de(e) {
 			"title"
 		] : []]);
 		a.signals !== void 0 && (e.signals = a.signals.split(",").map((e) => e.trim()));
-		let n = t === "vcd-list" ? G(c.replace(/^\uFEFF/, ""), e) : W(c.replace(/^\uFEFF/, ""), e), r = JSON.stringify(n, null, 2) + "\n";
+		let n = t === "vcd-list" ? _e(c.replace(/^\uFEFF/, ""), e) : ge(c.replace(/^\uFEFF/, ""), e), r = JSON.stringify(n, null, 2) + "\n";
 		t === "import-vcd" ? await X(a.output ?? "-", r, s) : process.stdout.write(r);
 		return;
 	}
-	let l = q(c, o[0]);
-	if (t === "inspect" && console.log(JSON.stringify(Y(l), null, 2)), t === "check") {
+	let l = ye(c, o[0]);
+	if (t === "inspect" && console.log(JSON.stringify(Ce(l), null, 2)), t === "check") {
 		let e = C(l);
 		console.log(JSON.stringify(e, null, 2)), e.length && (process.exitCode = 1);
 	}
@@ -1123,8 +1572,8 @@ async function de(e) {
 			process.stdin.setEncoding("utf8");
 			for await (let t of process.stdin) e += t;
 		} else e = await n(a.ops, "utf8");
-		let t = L(l, q(e, a.ops), { allowProblems: a["allow-problems"] ?? !1 });
-		a.write && t.diff.length && await se(s, c, t.document), console.log(JSON.stringify({
+		let t = te(l, ye(e, a.ops), { allowProblems: a["allow-problems"] ?? !1 });
+		a.write && t.diff.length && await xe(s, c, t.document), console.log(JSON.stringify({
 			diff: t.diff,
 			problems: t.problems
 		}, null, 2));
@@ -1133,7 +1582,7 @@ async function de(e) {
 		if (!a.output) throw Error("export requires -o FILE or -o -");
 		let e = a.format ?? "svg";
 		if (!["svg", "json"].includes(e)) throw Error("Unsupported format: " + e);
-		let t = ue(a, [
+		let t = Ee(a, [
 			"from",
 			"to",
 			"tick-step",
@@ -1144,13 +1593,13 @@ async function de(e) {
 			"link-route"
 		]);
 		if (e === "json" && Object.keys(t).length) throw Error("Rendering options require --format svg");
-		let n = e === "svg" ? H(l, t) : JSON.stringify(x(l), null, 2);
+		let n = e === "svg" ? me(l, t) : JSON.stringify(x(l), null, 2);
 		await X(a.output, n + "\n", s);
 	}
 }
 if (process.argv[1] && d(u(process.argv[1])).href === import.meta.url) try {
-	await de(process.argv.slice(2));
+	await De(process.argv.slice(2));
 } catch (e) {
 	console.error(e.message), process.exitCode = 1;
 }
-export { J as KIT_VERSION, p as WAVEFORM_FORMAT, L as applyWaveformOps, W as importVcd, Y as inspectWaveform, V as layoutWaveform, G as listVcdSignals, x as parseWaveform, H as renderWaveformSvg, T as snapWaveformTime, w as validateWaveform, C as waveformProblems };
+export { Se as KIT_VERSION, p as WAVEFORM_FORMAT, te as applyWaveformOps, ge as importVcd, Ce as inspectWaveform, pe as layoutWaveform, _e as listVcdSignals, x as parseWaveform, me as renderWaveformSvg, T as snapWaveformTime, w as validateWaveform, C as waveformProblems };

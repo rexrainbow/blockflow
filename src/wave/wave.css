@@ -13,6 +13,7 @@
 }
 .wv-canvas {
   position: relative;
+  display: grid;
   margin: 16px;
   background: #ffffff;
   box-shadow: var(--sheet-shadow);
@@ -34,10 +35,48 @@
   display: block;
   user-select: none;
 }
+.wv-sheet {
+  grid-area: 1 / 1;
+}
 .wv-overlay {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+/* Pinned copies of the names column and the time axis (long waveforms). Sticky items share the
+   sheet's grid cell, so they stay inside the sheet and follow the scroller's edges natively. */
+.wv-pin {
+  grid-area: 1 / 1;
+  position: sticky;
+  display: none;
+  align-self: start;
+  justify-self: start;
+  background: #ffffff;
+  overflow: hidden;
+}
+.wv-pin svg {
+  display: block;
+}
+.wv-pin-names {
+  left: 0;
+  z-index: 2;
+  box-shadow: 1px 0 0 #d5dce6;
+}
+.wv-pin-axis {
+  top: 0;
+  z-index: 1;
+  box-shadow: 0 1px 0 #d5dce6;
+}
+.wv-pin-corner {
+  left: 0;
+  top: 0;
+  z-index: 3;
+  box-shadow: 1px 1px 0 #d5dce6;
+}
+.wv-canvas.pin-x .wv-pin-names,
+.wv-canvas.pin-x .wv-pin-corner,
+.wv-canvas.pin-y .wv-pin-axis {
+  display: block;
 }
 .wv-range {
   fill: var(--accent);

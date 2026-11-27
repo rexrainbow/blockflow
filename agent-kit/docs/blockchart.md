@@ -4,7 +4,7 @@ Run examples from the Agent Kit root.
 
 # Blockchart Agent Kit
 
-Build: `blockchart-agent-kit-23be7e737990fd0d41d1`
+Build: `blockchart-agent-kit-b6422026e5aae5c7498e`
 
 Use this kit to turn a screenshot or a text description into editable Blockchart JSON and
 an automatically laid-out SVG. The agent interprets the source and writes JSON; the

@@ -3,6 +3,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { convertDiagram } from '../src/agent-kit/blockchart-converter.js';
+import { layoutWaveform } from '../src/lib/waveform/index.js';
 
 // The Story editor's own test diagram and story (tests/fixtures/story): terminals at both
 // ends, a group and a start Net that fans out over a shared trunk.
@@ -268,6 +269,19 @@ test('chapter waveforms: the strip, step focus and sweep, port wires, the Wavefo
     portWires: 1,
     idPrefix: 'blockflow-story-waveform-0',
   });
+  // Band and cursor cover the lanes (runtime lanesBottom), not the footer rows or marker labels.
+  const { top, lanesBottom } = layoutWaveform(STORY.chapters[0].waveform);
+  expect(
+    await page.evaluate(() => {
+      const band = document.querySelector('.pv-wave-band'),
+        head = document.querySelector('.pv-wave-head');
+      return [
+        +band.getAttribute('y'),
+        +band.getAttribute('y') + +band.getAttribute('height'),
+        +head.getAttribute('y2'),
+      ];
+    }),
+  ).toEqual([top - 4, lanesBottom, lanesBottom]);
   // Step 2 focuses `start` and the locked link; its port wires are already hops, so none are added.
   expect(await step('Start both stages')).toMatchObject({
     signals: ['start'],

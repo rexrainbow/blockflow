@@ -25,7 +25,7 @@ export function layoutWaveform(value, options = {}) {
     laneHeight = options.laneHeight ?? 56,
     labelWidth = options.labelWidth ?? 160;
   for (const [key, v] of Object.entries({ pixelsPerTick, laneHeight, labelWidth }))
-    if (!Number.isFinite(v) || v < 1) fail(`options.${key}`, 'expected a positive finite number');
+    if (!Number.isFinite(v) || v <= 0) fail(`options.${key}`, 'expected a positive finite number');
   if (laneHeight < 40 || labelWidth < 40) fail('options', 'laneHeight and labelWidth must be at least 40');
   const tickStep = tick(options.tickStep ?? 1, 'options.tickStep', 1);
   const tickCount = Math.max(0, Math.floor(to / tickStep) - Math.ceil(from / tickStep) + 1);
@@ -54,7 +54,20 @@ export function layoutWaveform(value, options = {}) {
     ...(document.markers ?? []).map((m) => textSize((m.label ?? '').replace(/\s/g, ' ')).width),
   );
   const width = Math.max(
-      right + Math.max(32, markerWidth) + 16,
+      routing.linkRoutes.some((r) => r.route === 'arc')
+        ? Math.max(
+            right + 32,
+            ...(document.markers ?? [])
+              .filter((m) => m.label !== undefined && (m.t ?? m.to) >= from && (m.t ?? m.from) <= to)
+              .map(
+                (m) =>
+                  left +
+                  (Math.max(m.t ?? m.from, from) - from) * pixelsPerTick +
+                  textSize(m.label.replace(/\s/g, ' ')).width +
+                  19,
+              ),
+          )
+        : right + Math.max(32, markerWidth) + 16,
       24 + textSize(document.title).width,
       ...routing.linkRoutes.map((r) =>
         r.label ? r.label.x + r.label.width + 16 : Math.max(...r.points.map((p) => p.x)) + 16,
@@ -89,7 +102,9 @@ export function layoutWaveform(value, options = {}) {
     }))
     .sort((a, b) => a.x - b.x)
     .map((label) => {
-      let row = rowEnds.findIndex((end) => end + 8 <= label.x);
+      let row = routing.linkRoutes.some((r) => r.route === 'arc')
+        ? rowEnds.length
+        : rowEnds.findIndex((end) => end + 8 <= label.x);
       if (row < 0) row = rowEnds.length;
       rowEnds[row] = label.x + label.width;
       return { ...label, row, y: baseHeight - 4 + row * 20 };
@@ -110,6 +125,7 @@ export function layoutWaveform(value, options = {}) {
     height,
     laneHeight,
     lanes,
+    lanesBottom: routing.laneAreaBottom,
     plotBottom,
     markerLabels,
     linkRoutes: routing.linkRoutes,
@@ -147,7 +163,7 @@ export function renderWaveformSvg(value, options = {}) {
       const t = offset + i * ticksPerBit;
       lines.push(
         `<path data-role="bit-grid" data-bit="${i}" data-t="${t}" d="M ${x(t)} 32 V ${l.plotBottom}" stroke="#8da0b8" stroke-dasharray="4 3"/>`,
-        text(`bit ${i}`, x(t) + 3, 34),
+        text(`${l.document.grid.label ?? 'bit'} ${i}`, x(t) + 3, 34),
       );
     }
   }
@@ -158,10 +174,19 @@ export function renderWaveformSvg(value, options = {}) {
       text(
         s.scope ? `${s.scope}/${s.label}` : s.label,
         12,
-        s.y + 4,
+        s.description ? s.y - 4 : s.y + 4,
         `data-role="signal-label" clip-path="url(#${prefix}-lane-labels)"`,
       ),
     );
+    if (s.description)
+      lines.push(
+        text(
+          s.description,
+          12,
+          s.y + 12,
+          `data-role="signal-description" font-size="10" fill="#64748b" clip-path="url(#${prefix}-lane-labels)"`,
+        ),
+      );
     s.segments.forEach((segment, j) => {
       const { x1, x2, value, from, to } = segment,
         clip = `${prefix}-segment-${si}-${j}`;
@@ -197,33 +222,67 @@ export function renderWaveformSvg(value, options = {}) {
     }
     lines.push('</g>');
   });
+  const linkLines = [];
   for (const route of l.linkRoutes) {
-    const { link, points, label, dimension } = route;
-    const b = points.at(-1),
-      previous = points.at(-2),
-      direction = b.y > previous.y ? 1 : -1;
-    lines.push(
+    const { link, points, label, dimension, arrow } = route;
+    const path =
+      route.pathKind !== 'polyline'
+        ? `M ${points[0].x} ${points[0].y} ${(route.curves ?? [points])
+            .map(
+              (curve) =>
+                `C ${curve
+                  .slice(1)
+                  .map((p) => `${p.x} ${p.y}`)
+                  .join(' ')}`,
+            )
+            .join(' ')}`
+        : points.map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' ');
+    linkLines.push(
       `<g data-link="${escape(link.from + ' -> ' + link.to)}" data-from-edge="${escape(link.from)}" data-to-edge="${escape(link.to)}" data-route="${route.route}">`,
-      `<path data-role="link-path" d="${points.map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' ')}" fill="none" stroke="#9b4d15"/>`,
-      `<polygon data-role="link-arrow" points="${b.x},${b.y} ${b.x - 4},${b.y - direction * 7} ${b.x + 4},${b.y - direction * 7}" fill="#9b4d15"/>`,
+    );
+    if (link.description !== undefined) linkLines.push(`<title>${escape(link.description)}</title>`);
+    if (route.route === 'arc')
+      linkLines.push(
+        `<path data-role="link-halo" d="${path}" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" pointer-events="none"/>`,
+      );
+    linkLines.push(
+      `<path data-role="link-path" d="${path}" fill="none" stroke="#c2410c" stroke-width="1.6"/>`,
+      `<polygon data-role="link-arrow" points="${arrow.points.map((p) => `${p.x},${p.y}`).join(' ')}" fill="#c2410c"/>`,
     );
     if (dimension) {
       const { x1, x2, y, delay } = dimension,
         lo = Math.min(x1, x2),
         hi = Math.max(x1, x2),
         tip = Math.min(3, (hi - lo) / 3);
-      lines.push(
-        `<g data-role="delay-dimension" data-delay="${delay}" stroke="#9b4d15" stroke-width="0.7" fill="none">`,
+      linkLines.push(
+        `<g data-role="delay-dimension" data-delay="${delay}" stroke="#c2410c" stroke-width="0.7" stroke-opacity="0.55" fill="none">`,
         `<path d="M ${x1} ${y - 10} V ${y + 4} M ${x2} ${y - 10} V ${y + 4} M ${lo} ${y} H ${hi}"/>`,
       );
       if (tip)
-        lines.push(
+        linkLines.push(
           `<path d="M ${lo + tip} ${y - 2} L ${lo} ${y} L ${lo + tip} ${y + 2} M ${hi - tip} ${y - 2} L ${hi} ${y} L ${hi - tip} ${y + 2}"/>`,
         );
-      lines.push('</g>');
+      linkLines.push('</g>');
     }
-    if (label) lines.push(text(label.text, label.x, label.y, 'data-role="link-label"'));
-    lines.push('</g>');
+    if (label) {
+      const anchor =
+        route.labelPlacement === 'center' ? 'middle' : route.labelPlacement === 'left' ? 'end' : undefined;
+      const labelX = label.x + (anchor === 'middle' ? label.width / 2 : anchor === 'end' ? label.width : 0);
+      if (label.lines)
+        linkLines.push(
+          `<text x="${labelX}" y="${label.y}" data-role="link-label" fill="#c2410c"${anchor ? ` text-anchor="${anchor}"` : ''}>${label.lines.map((line, i) => `<tspan x="${labelX}" y="${label.y + i * 14}">${escape(line)}</tspan>`).join('')}</text>`,
+        );
+      else
+        linkLines.push(
+          text(
+            label.text,
+            labelX,
+            label.y,
+            `data-role="link-label" fill="#c2410c"${anchor ? ` text-anchor="${anchor}"` : ''}`,
+          ),
+        );
+    }
+    linkLines.push('</g>');
   }
   const markerLabels = new Map(l.markerLabels.map((label) => [label.id, label]));
   for (const marker of l.document.markers ?? []) {
@@ -241,6 +300,8 @@ export function renderWaveformSvg(value, options = {}) {
     if (label) lines.push(text(marker.label, label.x, label.y, 'data-role="marker-label"'));
     lines.push('</g>');
   }
+  // Paint annotations above span shading to preserve their text contrast.
+  lines.push(...linkLines);
   lines.push('</svg>');
   return lines.join('\n');
 }

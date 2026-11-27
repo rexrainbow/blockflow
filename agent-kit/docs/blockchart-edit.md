@@ -4,7 +4,7 @@ Run examples from the Agent Kit root.
 
 # Blockchart editing
 
-Build: `blockchart-agent-kit-23be7e737990fd0d41d1`
+Build: `blockchart-agent-kit-b6422026e5aae5c7498e`
 
 See [Blockchart authoring](blockchart.md) for the diagram format and rendering.
 

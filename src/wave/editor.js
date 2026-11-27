@@ -2,8 +2,10 @@ import './wave.css';
 import { h, fill, replaceKeepingFocus, storage, store as save, modKey } from '../studio/ui/dom.js';
 import { iconButton, button, field, textInput, segmented, checkbox, showMenu, closeMenu, modal } from '../studio/ui/controls.js';
 import { icon } from '../studio/ui/icons.js';
+import { copyJsonText, sizeText } from '../studio/ui/clipboard.js';
 import { PREFS_KEY } from '../studio/core/store.js';
 import { downloadBlob, svgToPngBlob } from '../lib/shared/export/browser.js';
+import { textSize, TEXT_STYLE } from '../lib/shared/text.js';
 import {
   WAVEFORM_FORMAT,
   parseWaveform,
@@ -16,6 +18,8 @@ import {
   listVcdSignals,
 } from '../lib/waveform/index.js';
 import { pageUrl, STUDIO_PAGE, receiveHandoff, WAVE_RETURN } from '../story/handoff.js';
+import apbExample from '../../examples/waveform/apb.json';
+import axiLiteExample from '../../examples/waveform/axi-lite-write.json';
 import dshotExample from '../../examples/waveform/dshot.json';
 
 /** The waveform this page last showed, so a reload continues where it was. */
@@ -30,6 +34,12 @@ const ID_PREFIX = 'wave-edit';
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 const safeName = (name) => (name || 'waveform').replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '') || 'waveform';
 const STEPS = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000];
+/** Width of the signal-name column: the runtime default, widened for long names up to a cap. */
+const NAMES_MIN = 160, NAMES_MAX = 360;
+/** Height of the pinned time axis: the title, timescale and tick numbers above the first lane. */
+const AXIS_HEIGHT = 58;
+/** Smallest zoom (px/tick): Fit of a long capture; the runtime accepts any positive scale. */
+const MIN_ZOOM = 0.01;
 
 export const newWaveform = () => ({
   format: WAVEFORM_FORMAT,
@@ -137,8 +147,12 @@ export class WaveEditor {
     this.overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     this.overlay.setAttribute('class', 'wv-overlay');
     this.overlay.setAttribute('aria-hidden', 'true');
-    this.canvas = h('div', { class: 'wv-canvas', tabindex: '0', 'aria-label': 'Waveform canvas' }, this.sheet, this.overlay);
-    this.scroller = h('div', { class: 'wv-scroll' }, this.canvas);
+    // Copies of the runtime's names column and time axis, pinned to the scroller's edges.
+    this.pinNames = h('div', { class: 'wv-pin wv-pin-names', 'aria-hidden': 'true' });
+    this.pinAxis = h('div', { class: 'wv-pin wv-pin-axis', 'aria-hidden': 'true' });
+    this.pinCorner = h('div', { class: 'wv-pin wv-pin-corner', 'aria-hidden': 'true' });
+    this.canvas = h('div', { class: 'wv-canvas', tabindex: '0', 'aria-label': 'Waveform canvas' }, this.sheet, this.overlay, this.pinNames, this.pinAxis, this.pinCorner);
+    this.scroller = h('div', { class: 'wv-scroll', onscroll: () => this.updatePins() }, this.canvas);
     this.status = h('footer', { class: 'statusbar', role: 'status', 'aria-live': 'polite' });
     this.toasts = h('div', { class: 'toasts', 'aria-live': 'polite' });
     const center = h('main', { class: 'center', 'aria-label': 'Waveform' }, h('div', { class: 'canvas-head' }, this.crumbs, h('div', { class: 'spacer' }), this.tools), this.startEl, this.scroller, this.status, this.toasts);
@@ -233,9 +247,12 @@ export class WaveEditor {
         { label: 'New waveform', icon: 'file', action: () => this.confirmReplace(() => this.open(newWaveform(), { message: 'Started a new waveform.', fit: true })) },
         { label: 'Open…', icon: 'file', shortcut: modKey + '+O', action: () => this.fileInput.click() },
         { label: 'Save JSON', icon: 'download', shortcut: modKey + '+S', disabled: !this.doc, action: () => this.saveJson() },
+        { label: 'Copy JSON to clipboard', icon: 'copy', disabled: !this.doc, action: () => this.copyJson() },
         '-',
         { heading: 'Examples' },
-        { label: 'DShot timing', action: () => this.confirmReplace(() => this.open(dshotExample, { message: 'Loaded the DShot example.', fit: true })) },
+        { label: 'APB write and read', action: () => this.confirmReplace(() => this.open(apbExample, { message: 'Loaded the APB example.', fit: true })) },
+        { label: 'AXI4-Lite write', action: () => this.confirmReplace(() => this.open(axiLiteExample, { message: 'Loaded the AXI4-Lite example.', fit: true })) },
+        { label: 'DShot bit encoding', action: () => this.confirmReplace(() => this.open(dshotExample, { message: 'Loaded the DShot example.', fit: true })) },
         '-',
         { label: 'Open the Studio', icon: 'enter', action: () => window.open(pageUrl(STUDIO_PAGE), '_blank') },
       ],
@@ -253,6 +270,7 @@ export class WaveEditor {
         '-',
         { heading: 'Source' },
         { label: 'Save JSON', icon: 'download', disabled: !this.doc, action: () => this.saveJson() },
+        { label: 'Copy JSON to clipboard', icon: 'copy', disabled: !this.doc, action: () => this.copyJson() },
       ],
       { label: 'Export', align: 'right' },
     );
@@ -492,10 +510,24 @@ export class WaveEditor {
     this.notify('Redone.');
   }
 
+  /** The waveform source exactly as Save JSON writes it. */
+  jsonText() {
+    return JSON.stringify(this.doc, null, 2) + '\n';
+  }
+
   saveJson() {
     if (!this.doc) return this.notify('Nothing to save yet.', 'error');
-    downloadBlob(new Blob([JSON.stringify(this.doc, null, 2) + '\n'], { type: 'application/json' }), `${safeName(this.doc.title)}.waveform.json`);
+    downloadBlob(new Blob([this.jsonText()], { type: 'application/json' }), `${safeName(this.doc.title)}.waveform.json`);
     this.notify('Saved the waveform JSON.');
+  }
+
+  /** Copies the same text as Save JSON; a dialog with the text selected if the clipboard is blocked. */
+  async copyJson() {
+    if (!this.doc) return this.notify('Nothing to copy yet.', 'error');
+    const text = this.jsonText();
+    const n = this.doc.signals.length;
+    if (await copyJsonText(text, { what: 'waveform', label: 'Waveform JSON' }))
+      this.notify(`Copied JSON · ${n} signal${n === 1 ? '' : 's'} · ${sizeText(text)}`);
   }
 
   exportSvg() {
@@ -518,7 +550,7 @@ export class WaveEditor {
 
   /** Exports draw the whole capture at the runtime's default scale, with a readable tick step and the chosen link drawing. */
   exportOptions() {
-    return { tickStep: this.tickStep(24), linkRoute: this.linkRoute };
+    return { tickStep: this.tickStep(24), labelWidth: this.labelWidth(), linkRoute: this.linkRoute };
   }
 
   /* ---------------- lookups and selection ---------------- */
@@ -572,11 +604,26 @@ export class WaveEditor {
   /** A grid label step that keeps labels apart and the grid within the renderer's limits. */
   tickStep(ppt = this.zoom) {
     const length = this.doc?.length ?? 1;
-    return STEPS.find((s) => ppt * s >= 18 && length / s <= 4000) ?? STEPS.at(-1);
+    // Tick numbers are centred on their line: keep the widest one clear of its neighbours.
+    const gap = Math.max(18, textSize(String(length)).width + 10);
+    return STEPS.find((s) => ppt * s >= gap && length / s <= 4000) ?? STEPS.at(-1);
+  }
+
+  /**
+   * The names column fits the longest line the runtime draws there: `scope/label` at 12 px,
+   * and the optional description below it at 10 px; within a cap.
+   */
+  labelWidth(doc = this.doc) {
+    const small = { ...TEXT_STYLE, fontSize: 10 };
+    const widest = Math.max(
+      0,
+      ...(doc?.signals ?? []).map((s) => Math.max(textSize(s.scope ? `${s.scope}/${s.label}` : s.label).width, s.description ? textSize(s.description, small).width : 0)),
+    );
+    return Math.round(Math.min(NAMES_MAX, Math.max(NAMES_MIN, widest + 24)));
   }
 
   viewOptions() {
-    return { pixelsPerTick: this.zoom, tickStep: this.tickStep(), idPrefix: ID_PREFIX, linkRoute: this.linkRoute };
+    return { pixelsPerTick: this.zoom, tickStep: this.tickStep(), labelWidth: this.labelWidth(), idPrefix: ID_PREFIX, linkRoute: this.linkRoute };
   }
 
   setLinkRoute(route) {
@@ -588,18 +635,33 @@ export class WaveEditor {
 
   zoomBy(k) {
     const max = 10_000_000 / Math.max(1, this.doc.length) / 1.2;
-    this.zoom = Math.min(Math.max(this.zoom * k, 0.05), 400, max);
+    this.zoom = Math.min(Math.max(this.zoom * k, MIN_ZOOM), 400, max);
     this.renderStage();
     this.renderHead();
   }
 
+  /**
+   * Fits the whole length into the scroller. The space right of the plot (link rails, labels)
+   * depends on the zoom, so the zoom is measured again after each drawing, then shrunk while
+   * the drawing is still wider than the scroller.
+   */
   fit() {
     if (!this.doc) return;
-    const width = this.scroller.clientWidth || 800;
-    const left = this.geo?.left ?? 160;
-    const right = (this.geo?.width ?? 0) - (this.geo?.right ?? 0) || 160; // link rails
-    this.zoom = Math.max(0.05, Math.min(400, (width - left - right - 24) / this.doc.length));
-    this.renderStage();
+    const width = (this.scroller.clientWidth || 800) - 32; // the sheet's margins
+    const clamp = (z) => Math.max(MIN_ZOOM, Math.min(400, z));
+    for (let i = 0; i < 3; i++) {
+      const left = this.geo?.left ?? this.labelWidth();
+      const right = this.geo ? this.geo.width - this.geo.right : 160; // link rails and labels
+      const zoom = clamp((width - left - right) / this.doc.length);
+      if (this.geo && Math.abs(zoom - this.zoom) <= this.zoom * 0.01) break;
+      this.zoom = zoom;
+      this.renderStage();
+    }
+    // Labels beside arcs rewrap as the zoom changes, so shrink with a little margin.
+    for (let i = 0; i < 4 && this.geo && this.geo.width > width && this.zoom > MIN_ZOOM; i++) {
+      this.zoom = clamp((0.98 * this.zoom * (width - this.geo.left - (this.geo.width - this.geo.right))) / (this.geo.right - this.geo.left));
+      this.renderStage();
+    }
     this.renderHead();
   }
 
@@ -636,6 +698,13 @@ export class WaveEditor {
     const r = this.canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
     if (!this.geo) return { x, y };
+    // The pinned axis covers what scrolled under it; a pinned name selects its signal.
+    const pin = e.target?.closest?.('.wv-pin');
+    if (pin && pin !== this.pinNames) return { x, y };
+    if (pin) {
+      const lane = this.laneAt(y);
+      return lane ? { x, y, label: lane.id } : { x, y };
+    }
     const linkIndex = (g) => (this.doc.links ?? []).findIndex((l) => l.from === g.dataset.fromEdge && l.to === g.dataset.toEdge);
     const PAD = 4;
     for (const part of this.sheet.querySelectorAll('[data-link] [data-role="link-label"], [data-link] [data-role="delay-dimension"]')) {
@@ -653,7 +722,16 @@ export class WaveEditor {
         const d = Math.abs(ed.x - x);
         if (ed.t > 0 && d < best) (best = d), (edge = ed);
       }
-      if (edge) return { x, y, lane: lane.id, t, edge: { signalId: lane.id, t: edge.t, id: edge.id } };
+      if (edge) {
+        // An arc crossing this lane: the stroke right under the pointer wins over a nearby
+        // transition, unless that transition is one of the link's own ends (kept draggable).
+        const g = document.elementsFromPoint(e.clientX, e.clientY).find((el) => this.sheet.contains(el) && el.closest('[data-link]'))?.closest('[data-link]');
+        if (g && edge.id !== g.dataset.fromEdge && edge.id !== g.dataset.toEdge) {
+          const index = linkIndex(g);
+          if (index >= 0) return { x, y, link: index };
+        }
+        return { x, y, lane: lane.id, t, edge: { signalId: lane.id, t: edge.t, id: edge.id } };
+      }
     }
     // Link strokes are thin: look a few pixels around the pointer.
     for (const [dx, dy] of [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]])
@@ -934,11 +1012,12 @@ export class WaveEditor {
     fill(
       this.startEl,
       h('h2', 'Draw synchronous timing'),
-      h('p', 'Start a new waveform, load the DShot example, or open a waveform JSON or a VCD from a simulation. You can also drop the file on this page.'),
+      h('p', 'Start a new waveform, load an example (APB or AXI4-Lite bus transfers, or DShot bit encoding), or open a waveform JSON or a VCD from a simulation. You can also drop the file on this page.'),
       h(
         'div',
         { class: 'insp-actions' },
         button('New waveform', () => this.open(newWaveform(), { message: 'Started a new waveform.', fit: true }), { variant: 'primary', icon: 'plus' }),
+        button('APB example', () => this.open(apbExample, { message: 'Loaded the APB example.', fit: true }), { variant: 'ghost' }),
         button('DShot example', () => this.open(dshotExample, { message: 'Loaded the DShot example.', fit: true }), { variant: 'ghost' }),
         button('Open a file…', () => this.fileInput.click(), { variant: 'ghost', icon: 'file' }),
       ),
@@ -1013,6 +1092,46 @@ export class WaveEditor {
     this.overlay.setAttribute('viewBox', `0 0 ${w} ${hgt}`);
     this.markSelected();
     this.drawOverlay();
+    this.updatePins();
+  }
+
+  /**
+   * Long waveforms scroll: the names column and the time axis stay in view, as copies of the
+   * runtime's own elements (nothing is drawn here). They show only once the sheet has scrolled
+   * under the scroller's edge, so at rest the sheet is exactly the runtime SVG.
+   */
+  buildPins() {
+    const svg = this.sheet.querySelector('svg');
+    const g = this.geo;
+    this.pinned = svg && g ? this.drawn : null;
+    if (!this.pinned) return [this.pinNames, this.pinAxis, this.pinCorner].forEach((p) => p.replaceChildren());
+    const crop = (width, height, children) => {
+      const c = svg.cloneNode(false);
+      c.removeAttribute('viewBox');
+      c.setAttribute('width', width);
+      c.setAttribute('height', height);
+      c.append(svg.querySelector(':scope > rect').cloneNode(), ...children);
+      return c;
+    };
+    // The originals keep the clip path ids; the copies are cut by their own box instead.
+    const names = [...svg.querySelectorAll('[data-role="signal-label"], [data-role="signal-description"]')].map((t) => t.cloneNode(true));
+    for (const t of names) t.removeAttribute('clip-path');
+    this.pinNames.replaceChildren(crop(g.left - 8, g.height, names));
+    const axis = svg.cloneNode(true);
+    axis.setAttribute('height', AXIS_HEIGHT);
+    axis.setAttribute('viewBox', `0 0 ${g.width} ${AXIS_HEIGHT}`);
+    for (const el of axis.querySelectorAll('defs, [data-role="waveform-lane"], [data-link], [data-marker], [id]')) el.remove();
+    this.pinAxis.replaceChildren(axis);
+    const unit = [...svg.querySelectorAll(':scope > text')].find((t) => t.getAttribute('data-role') !== 'waveform-title');
+    this.pinCorner.replaceChildren(crop(g.left - 8, AXIS_HEIGHT, unit ? [unit.cloneNode(true)] : []));
+  }
+
+  updatePins() {
+    if (!this.geo || !this.drawn) return this.canvas.classList.remove('pin-x', 'pin-y');
+    if (this.pinned !== this.drawn) this.buildPins();
+    const c = this.canvas.getBoundingClientRect(), s = this.scroller.getBoundingClientRect();
+    this.canvas.classList.toggle('pin-x', c.left < s.left - 0.5);
+    this.canvas.classList.toggle('pin-y', c.top < s.top - 0.5);
   }
 
   /** Selected links and markers are the runtime's own groups, found by their identity. */
@@ -1064,7 +1183,7 @@ export class WaveEditor {
   renderStatus() {
     if (!this.doc) return fill(this.status, h('span', 'No waveform open'), h('div', { class: 'spacer' }), h('span', { class: 'hints' }, `${modKey} O opens a file`));
     const grid = this.doc.grid;
-    const at = (t) => (grid ? `t = ${t} (bit ${Math.floor((t - (grid.offset ?? 0)) / grid.ticksPerBit)} + ${(((t - (grid.offset ?? 0)) % grid.ticksPerBit) + grid.ticksPerBit) % grid.ticksPerBit})` : `t = ${t}`);
+    const at = (t) => (grid ? `t = ${t} (${grid.label ?? 'bit'} ${Math.floor((t - (grid.offset ?? 0)) / grid.ticksPerBit)} + ${(((t - (grid.offset ?? 0)) % grid.ticksPerBit) + grid.ticksPerBit) % grid.ticksPerBit})` : `t = ${t}`);
     const d = this.drag;
     const where = d?.kind === 'edge' ? `${at(d.to)} · Δ ${d.to - d.edge.t}${d.preview?.error ? ' · cannot move here' : ''}` : d?.kind === 'range' && d.moved ? `${d.a}–${d.b} · ${d.b - d.a} ticks` : this.hover ? at(Math.floor(this.hover.t)) : '';
     fill(
@@ -1107,7 +1226,7 @@ export class WaveEditor {
             (s?.type === 'signal' || s?.type === 'range') && s.signalId === sig.id,
             () => this.select({ type: 'signal', signalId: sig.id }),
             h('span', { class: 'story-n' }, sig.width > 1 ? `[${sig.width}]` : '1'),
-            h('span', { class: 'row-label' }, sig.label ?? sig.id),
+            h('span', { class: 'row-label', title: sig.description ? `${sig.label ?? sig.id} — ${sig.description}` : undefined }, sig.label ?? sig.id),
             problemAt(`signals[${i}]`) ? h('span', { class: 'story-warn' }, icon('warn', 12)) : null,
           ),
         ),
@@ -1122,7 +1241,7 @@ export class WaveEditor {
                 s?.type === 'link' && s.index === i,
                 () => this.select({ type: 'link', index: i }),
                 icon('link', 14),
-                h('span', { class: 'row-label' }, l.label || `${l.from} → ${l.to}`),
+                h('span', { class: 'row-label', title: l.description ? `${l.label || `${l.from} → ${l.to}`} — ${l.description}` : undefined }, l.label || `${l.from} → ${l.to}`),
                 l.locked ? h('span', { class: 'story-tag' }, 'locked') : null,
                 problemAt(`links[${i}]`) ? h('span', { class: 'story-warn' }, icon('warn', 12)) : null,
               ),
@@ -1172,8 +1291,8 @@ export class WaveEditor {
         h(
           'div',
           { class: 'insp-section stack' },
-          h('div', { class: 'insp-section-head' }, h('h3', 'Bit grid')),
-          checkbox('Show a bit grid', Boolean(grid), (on) =>
+          h('div', { class: 'insp-section-head' }, h('h3', 'Grid')),
+          checkbox('Show a grid', Boolean(grid), (on) =>
             on ? this.apply([{ op: 'updateDocument', patch: { grid: { ticksPerBit: 8, offset: 0 } } }]) : this.replace((d) => delete d.grid),
           ),
           grid
@@ -1182,6 +1301,22 @@ export class WaveEditor {
                 { class: 'grid2' },
                 field('Ticks per bit', num(grid.ticksPerBit, 'w-tpb', 'Ticks per bit', (v) => this.apply([{ op: 'updateDocument', patch: { grid: { ...grid, ticksPerBit: Math.max(1, int(v, 'Ticks per bit')) } } }]))),
                 field('First bit at', num(grid.offset ?? 0, 'w-offset', 'First bit at tick', (v) => this.apply([{ op: 'updateDocument', patch: { grid: { ...grid, offset: int(v, 'First bit') } } }]))),
+              )
+            : null,
+          // The label only names the grid lines (bit 0, T 0…); snapping and bit tools keep the period.
+          grid
+            ? field(
+                'Label',
+                textInput({
+                  value: grid.label ?? '',
+                  fidKey: 'w-grid-label',
+                  placeholder: 'bit',
+                  commit: (v) => {
+                    const { label, ...rest } = grid;
+                    this.apply([{ op: 'updateDocument', patch: { grid: v.trim() ? { ...rest, label: v.trim() } : rest } }]);
+                  },
+                }),
+                { hint: 'Grid lines read “label N”: T for clock cycles, empty for bit.' },
               )
             : null,
         ),
@@ -1212,6 +1347,7 @@ export class WaveEditor {
             field('Width', num(sig.width, 's-width', 'Width in bits', (v) => this.setSignalField(sig.id, 'width', Math.max(1, int(v, 'Width'))), { min: 1 })),
           ),
           field('Label', textInput({ value: sig.label ?? '', placeholder: sig.id, fidKey: 's-label', commit: (v) => this.setSignalField(sig.id, 'label', v.trim()) })),
+          field('Description', textInput({ value: sig.description ?? '', placeholder: 'e.g. FIFO0 shift', fidKey: 's-description', commit: (v) => this.apply([{ op: 'setSignalDescription', signalId: sig.id, description: v.trim() || null }]) }), { hint: 'A second, smaller line under the name.' }),
           h('div', { class: 'grid2' },
             field('Scope', textInput({ value: sig.scope ?? '', placeholder: 'e.g. FC.TX', fidKey: 's-scope', commit: (v) => this.setSignalField(sig.id, 'scope', v.trim()) })),
             field('Block port', textInput({ value: sig.port ?? '', placeholder: 'Module.port', fidKey: 's-port', mono: true, commit: (v) => this.setSignalField(sig.id, 'port', v.trim()) })),
@@ -1259,7 +1395,8 @@ export class WaveEditor {
         h(
           'div',
           { class: 'insp-section stack' },
-          field('Label', textInput({ value: l.label ?? '', fidKey: 'l-label', commit: (v) => edit({ label: v.trim() || undefined }) })),
+          field('Label', textInput({ value: l.label ?? '', fidKey: 'l-label', commit: (v) => edit({ label: v.trim() || undefined }) }), { hint: 'Drawn on the sheet; keep it short.' }),
+          field('Description', textInput({ value: l.description ?? '', placeholder: 'Why this follows', fidKey: 'l-description', commit: (v) => this.apply([{ op: 'setLinkDescription', from: l.from, to: l.to, description: v.trim() || null }]) }), { hint: 'Not drawn: a tooltip on the link in exports.' }),
           h('div', { class: 'grid2' },
             field('Expected delay', num(l.delay, 'l-delay', 'Expected delay in ticks', (v) => edit({ delay: v === '' ? undefined : int(v, 'Delay') })), { hint: actual == null ? 'An end is missing.' : `Now ${actual} ticks.` }),
             field('Follow', checkbox('Locked: the target moves with the source', Boolean(l.locked), (on) => edit({ locked: on || undefined }))),

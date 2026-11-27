@@ -89,6 +89,8 @@ function edit(document, op) {
     nameEdge: ['edgeId', 'signalId', 't', 'name'],
     followLocked: ['edgeId'],
     setSignal: ['signal'],
+    setSignalDescription: ['signalId', 'description'],
+    setLinkDescription: ['from', 'to', 'description'],
     setLinks: ['links'],
     setMarkers: ['markers'],
     updateDocument: ['patch'],
@@ -238,6 +240,24 @@ function edit(document, op) {
           covered.add(pending[i]);
           pending.push(...(outgoing.get(pending[i]) ?? []).map((l) => l.to));
         }
+      }
+      break;
+    }
+    case 'setSignalDescription':
+    case 'setLinkDescription': {
+      if (
+        !Object.hasOwn(op, 'description') ||
+        (op.description !== null && typeof op.description !== 'string')
+      )
+        throw new Error('description must be text or null to remove');
+      const targets =
+        op.op === 'setSignalDescription'
+          ? [signal(document, op.signalId)]
+          : (document.links ?? []).filter((link) => link.from === op.from && link.to === op.to);
+      if (!targets.length) throw new Error(`Unknown link: ${op.from} -> ${op.to}`);
+      for (const target of targets) {
+        if (op.description === null) delete target.description;
+        else target.description = op.description;
       }
       break;
     }

@@ -586,7 +586,8 @@ export function createPlayer(root, options = {}) {
     sheet.classList.toggle('pv-wf-focus', Boolean(signals.size || links.size || markers.size));
     const x = (t) => f.view.left + (t - f.view.from) * f.view.pixelsPerTick;
     const fx = el('g', { class: 'pv-wave-fx' }, sheet);
-    const y0 = f.view.top, y1 = f.view.height - 4;
+    // Band and cursor cover the lanes only; HTML exported before lanesBottom falls back to the sheet.
+    const y0 = f.view.top - 4, y1 = f.view.lanesBottom ?? f.view.height - 4;
     if (f.from > f.view.from || f.to < f.view.to) el('rect', { class: 'pv-wave-band', x: x(f.from), y: y0, width: Math.max(2, x(f.to) - x(f.from)), height: y1 - y0 }, fx);
     waveSpan = [x(f.from), x(f.to)];
     waveHead = el('line', { class: 'pv-wave-head', x1: waveSpan[0], x2: waveSpan[0], y1: y0, y2: y1 }, fx);

@@ -270,7 +270,12 @@ export function wiresForPort(index, port) {
 export function waveformIndex(value) {
   const waveform = parseWaveform(value);
   return {
-    signals: waveform.signals.map(({ id, label, port }) => ({ id, label, ...(port ? { port } : {}) })),
+    signals: waveform.signals.map(({ id, label, description, port }) => ({
+      id,
+      label,
+      ...(description !== undefined ? { description } : {}),
+      ...(port ? { port } : {}),
+    })),
     edges: waveform.signals.flatMap((signal) =>
       signal.changes.flatMap(([t, , id], i) => (id && i > 0 ? [{ id, signal: signal.id, t }] : [])),
     ),
@@ -299,6 +304,8 @@ export function presentationData({ svg, story }) {
         width: l.width,
         height: l.height,
         top: l.top,
+        lanesBottom: l.lanesBottom,
+        plotBottom: l.plotBottom,
         lanes: Object.fromEntries(l.lanes.map((lane) => [lane.id, lane.y])),
         portWires: Object.fromEntries(
           chapter.waveform.signals

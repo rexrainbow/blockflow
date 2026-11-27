@@ -1,0 +1,309 @@
+{
+  "version": 1,
+  "diagram": {
+    "name": "Multiple ports register access",
+    "style": {
+      "module": {
+        "borderColor": "#6A8194",
+        "fillColor": "#F1F6FA",
+        "label": {
+          "color": "#172E44"
+        },
+        "portLabel": {
+          "fontSize": 11
+        }
+      },
+      "caption": {
+        "fontSize": 12,
+        "color": "#364D60"
+      }
+    }
+  },
+  "modules": [
+    {
+      "id": "LowPortRouter",
+      "label": "low_port_router\nOptional masks and fixed priority",
+      "style": {
+        "fillColor": "#E4F4F2",
+        "borderColor": "#176B74"
+      },
+      "ports": [
+        {
+          "id": "mask",
+          "label": "Mask",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low0",
+          "label": "Low 0",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low1",
+          "label": "Low 1",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low2",
+          "label": "Low 2",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low3",
+          "label": "Low 3",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "component0",
+          "label": "Lane 0",
+          "direction": "inout",
+          "side": "right"
+        },
+        {
+          "id": "component1",
+          "label": "Lane 1",
+          "direction": "inout",
+          "side": "right"
+        },
+        {
+          "id": "component2",
+          "label": "Lane 2",
+          "direction": "inout",
+          "side": "right"
+        },
+        {
+          "id": "component3",
+          "label": "Lane 3",
+          "direction": "inout",
+          "side": "right"
+        }
+      ]
+    },
+    {
+      "id": "Component0",
+      "label": "Component 0\n16 × 32-bit registers",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "Component1",
+      "label": "Component 1\n16 × 32-bit registers",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "Component2",
+      "label": "Component 2\n16 × 32-bit registers",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "Component3",
+      "label": "Component 3\n16 × 32-bit registers",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "Core",
+      "type": "boundary",
+      "label": "core",
+      "members": ["LowPortRouter", "Component0", "Component1", "Component2", "Component3"],
+      "ports": [
+        {
+          "id": "high",
+          "label": "High priority (port 4)",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low0",
+          "label": "Low priority 0",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low1",
+          "label": "Low priority 1",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low2",
+          "label": "Low priority 2",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low3",
+          "label": "Low priority 3",
+          "direction": "inout",
+          "side": "left"
+        }
+      ],
+      "style": {
+        "borderColor": "#6A8194",
+        "fillColor": "#FCFDFE"
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "HighPort",
+      "from": "Core.high",
+      "to": [
+        "LowPortRouter.mask",
+        "Component0.high",
+        "Component1.high",
+        "Component2.high",
+        {
+          "endpoint": "Component3.high",
+          "constraint": false
+        }
+      ],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#963F20",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ExternalLow0",
+      "from": "Core.low0",
+      "to": ["LowPortRouter.low0"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ComponentLow0",
+      "from": "LowPortRouter.component0",
+      "to": ["Component0.low"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ExternalLow1",
+      "from": "Core.low1",
+      "to": ["LowPortRouter.low1"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ComponentLow1",
+      "from": "LowPortRouter.component1",
+      "to": ["Component1.low"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ExternalLow2",
+      "from": "Core.low2",
+      "to": ["LowPortRouter.low2"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ComponentLow2",
+      "from": "LowPortRouter.component2",
+      "to": ["Component2.low"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ExternalLow3",
+      "from": "Core.low3",
+      "to": ["LowPortRouter.low3"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    },
+    {
+      "id": "ComponentLow3",
+      "from": "LowPortRouter.component3",
+      "to": ["Component3.low"],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#176B74",
+        "strokeWidth": 1.7
+      }
+    }
+  ],
+  "layout": {
+    "direction": "right",
+    "layerSpacing": 60
+  }
+}
