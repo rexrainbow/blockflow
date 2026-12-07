@@ -102,6 +102,28 @@
   stroke: var(--warn);
   stroke-width: 1.5;
 }
+/* A selected window of a view: its whole panel. */
+.wv-window-sel {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+/* Window panel titles select their window. */
+.wv-sheet [data-role='waveform-panel'] {
+  cursor: default;
+}
+/* The view picker shares the canvas head with the link and zoom controls: keep it compact. */
+.wv-view-select {
+  width: auto;
+  max-width: 12em;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.canvas-tools .segmented,
+.canvas-tools .icon-btn,
+.canvas-tools .btn {
+  flex-shrink: 0;
+}
 /* Selected link and marker: the runtime's own groups, found by data-link / data-marker. */
 .wv-sheet [data-link],
 .wv-sheet [data-marker] {

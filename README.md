@@ -6,7 +6,7 @@ Describe modules, input/output ports and connections in JSON or the web editor. 
 
 Flat state machines are supported through a documented `stateDiagram-v2` subset
 or Statechart JSON. See [Statechart runtime](docs/statechart.md) for the schema,
-Timer FSM example and CLI/API. The standalone Agent Kit includes
+Timer FSM example and CLI/API. The standalone CLI includes
 `statechart-convert.mjs` and `statechart.schema.json`; GUI integration is separate.
 
 ```powershell
@@ -315,23 +315,23 @@ minimums apply to the layout envelope. See [the feedback example](examples/block
 Open [the Concat example](examples/blockchart/concat.json) for both an abstract path and two 16-bit
 sources combined into a 32-bit Mux input.
 
-## Standalone Agent Kit
+## Standalone CLI
 
-The [agent-kit](agent-kit/README.md) directory ships converters and Schemas for
+The [cli](cli/README.md) directory ships converters and Schemas for
 Blockchart, Flowchart and Statechart, the Blockchart editor and a shared README. With Node.js 22.12+
 they work offline without this source checkout, `node_modules`, a browser or the editor.
 Agents can author/validate Blockchart JSON or Mermaid/Flowchart JSON and export authoring
 JSON or SVG. Standalone PNG is not included; the project CLI and Node APIs provide it.
 
 ```powershell
-node agent-kit/blockchart-convert.mjs diagram.json --check
-node agent-kit/blockchart-edit.mjs inspect diagram.json --module TimerA
-node agent-kit/blockchart-edit.mjs apply diagram.json --ops changes.json
-node agent-kit/blockchart-convert.mjs diagram.json --output diagram.svg
-node agent-kit/blockchart-convert.mjs diagram.json --output formatted.json
-node agent-kit/flowchart-convert.mjs process.mmd --output process.json
-node agent-kit/flowchart-convert.mjs process.json --output process.svg
-npm.cmd run build:agent-kit
+node cli/blockchart-convert.mjs diagram.json --check
+node cli/blockchart-edit.mjs inspect diagram.json --module TimerA
+node cli/blockchart-edit.mjs apply diagram.json --ops changes.json
+node cli/blockchart-convert.mjs diagram.json --output diagram.svg
+node cli/blockchart-convert.mjs diagram.json --output formatted.json
+node cli/flowchart-convert.mjs process.mmd --output process.json
+node cli/flowchart-convert.mjs process.json --output process.svg
+npm.cmd run build:cli
 ```
 
 The last command regenerates all eight matched artifacts from the current implementation.
@@ -586,7 +586,7 @@ per-target placement influence, feedback and line Style. A route selects its who
 a source label selects the whole Net. Style/Label exposes **Destination labels** and
 **Long branch threshold**. Cancel/Undo, narrow layouts and offline editing use existing flows.
 
-Connections require a nonempty `to` array. Scalar targets and retired layout/label fields are rejected by the editor, library and Agent Kit. Imports are validated without migration.
+Connections require a nonempty `to` array. Scalar targets and retired layout/label fields are rejected by the editor, library and CLI. Imports are validated without migration.
 
 ## Port adjustment
 
@@ -655,7 +655,7 @@ Virtual modules/groups are absent from public layout modules/groups and static S
 Receiver labels reserve space before routing, rather than using post-routing Callout leaders.
 Remaining conflicts are reported as `EDGE_LABEL_OVERLAP` warnings. User spacing/minimum sizes
 still apply; virtual nodes do not guarantee a smaller graph. SVG/PNG, Preview, offline and
-Agent Kit share the same pipeline. See [Net fan-out](examples/blockchart/net-fanout.json),
+CLI share the same pipeline. See [Net fan-out](examples/blockchart/net-fanout.json),
 [bidirectional Net](examples/blockchart/net-bidirectional.json) and
 [processor components](examples/blockchart/processor-components.json).
 
@@ -913,7 +913,7 @@ Ports still reserve enough space for distinct connections; showing names restore
 [Processor cluster overview](examples/blockchart/processor-overview.json) demonstrates all these features. Its transparent
 Sources Container supplies a layout column without a visible frame. The compute cluster Grid preserves
 ALU0/ALU4/ALU1 in the left column and ALU3/ALU2 in the right column. SVG/PNG, offline, DOM viewer
-and the standalone Agent Kit share validation, placement and rendering.
+and the standalone CLI share validation, placement and rendering.
 
 For shared alignment across Containers, write a Container's direct children into the Grid
 **Cells** instead of the Container itself. The runtime derives expansion entirely from
@@ -971,7 +971,7 @@ The editor exposes them in Connection style > Label; blank values inherit defaul
 ```
 
 The snippet is the value of `style.label`. See `examples/blockchart/connection-labels.json` for a
-complete diagram (Agent Kit users can author the same style directly).
+complete diagram (CLI users can author the same style directly).
 
 
 ## Flowchart text runtime
@@ -1000,7 +1000,7 @@ cross-domain model or layout dependencies.
 **blockflow** remains the project/editor name: Blockchart + Flowchart. Hardware diagram
 artifacts are named `blockchart-convert.mjs`, `blockchart-edit.mjs` and `blockchart.schema.json`; the source Schema
 is `schema/blockchart.schema.json`. Standalone Flowchart artifacts
-are `flowchart-convert.mjs` and `flowchart.schema.json` in the same `agent-kit` directory.
+are `flowchart-convert.mjs` and `flowchart.schema.json` in the same `cli` directory.
 The existing Flowchart CLI remains available through `npm run flowchart`.
 
 

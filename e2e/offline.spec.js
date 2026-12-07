@@ -8,9 +8,9 @@ import AxeBuilder from '@axe-core/playwright';
 import { readFile, readdir, cp, rm } from 'node:fs/promises';
 import { Script } from 'node:vm';
 import sharp from 'sharp';
-import { convertDiagram } from '../src/agent-kit/blockchart-converter.js';
-import { convertFlowchart } from '../src/agent-kit/flowchart-converter.js';
-import { convertStatechart } from '../src/agent-kit/statechart-converter.js';
+import { convertDiagram } from '../src/cli/blockchart-converter.js';
+import { convertFlowchart } from '../src/cli/flowchart-converter.js';
+import { convertStatechart } from '../src/cli/statechart-converter.js';
 import { parseWaveform, renderWaveformSvg } from '../src/lib/waveform/index.js';
 
 // Copy the complete artifact to a folder with spaces and Unicode before opening.

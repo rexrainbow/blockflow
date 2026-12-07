@@ -1,3 +1,5 @@
+import { createLocalScorer, parallelApproachIssues } from './approach-quality.js';
+export { parallelApproachIssues } from './approach-quality.js';
 import { ancestors } from '../hierarchy.js';
 import { defaultSide, sideVector } from '../port-sides.js';
 import {
@@ -7,7 +9,7 @@ import {
   containerClearance,
   endpointEscape,
 } from './routing-spacing.js';
-import { segmentsContact, routeMetrics } from './route-quality.js';
+import { routeMetrics } from './route-quality.js';
 import {
   EPS,
   sectionSegments,
@@ -25,82 +27,6 @@ const inflate = (r, gap) => ({
   width: r.width + 2 * gap,
   height: r.height + 2 * gap,
 });
-function issue(a, b, p, q, u, v) {
-  const horizontal = Math.abs(p.y - q.y) < EPS;
-  if (horizontal !== Math.abs(u.y - v.y) < EPS) return null;
-  const axis = horizontal ? 'x' : 'y',
-    cross = horizontal ? 'y' : 'x';
-  const span =
-    Math.min(Math.max(p[axis], q[axis]), Math.max(u[axis], v[axis])) -
-    Math.max(Math.min(p[axis], q[axis]), Math.min(u[axis], v[axis]));
-  const distance = Math.abs(p[cross] - u[cross]),
-    required = wireClearance(a, b);
-  if (span <= EPS || distance >= required - EPS) return null;
-  const ends = (e) => [e.sections[0].points[0], e.sections.at(-1).points.at(-1)];
-  if (
-    ends(a).some(
-      (x) =>
-        ends(b).some((y) => samePoint(x, y)) &&
-        [p, q].some((y) => samePoint(x, y)) &&
-        [u, v].some((y) => samePoint(x, y)),
-    )
-  )
-    return null;
-  return { distance, required, span, missing: required - distance };
-}
-/** Parallel stroke proximity includes short projected overlap at a corner. Proper
- * perpendicular crossings and a shared fixed endpoint are different cases. */
-export function parallelApproachIssues(edges) {
-  const found = [];
-  const segments = edges.map((edge) => sectionSegments(edge.sections));
-  for (let i = 0; i < edges.length; i++)
-    for (let j = i + 1; j < edges.length; j++) {
-      const a = edges[i],
-        b = edges[j];
-      if (net(a) === net(b)) continue;
-      for (const [p, q] of segments[i])
-        for (const [u, v] of segments[j]) {
-          const hit = issue(a, b, p, q, u, v);
-          if (hit) found.push({ ...hit, a: a.id, b: b.id });
-        }
-    }
-  return found;
-}
-function localQuality(edge, sections, others) {
-  const candidate = { ...edge, sections };
-  const segments = sectionSegments(sections);
-  let near = 0,
-    nearSpan = 0,
-    missing = 0,
-    overlap = 0,
-    contacts = 0;
-  const nearNets = new Set(),
-    contactNets = new Set();
-  for (const { edge: other, segments: foreign } of others)
-    for (const segment of segments)
-      for (const peer of foreign) {
-        const [a, b] = segment,
-          [c, d] = peer;
-        if (segmentsContact(segment, peer)) {
-          contacts++;
-          contactNets.add(net(other));
-        }
-        const hit = issue(candidate, other, a, b, c, d);
-        if (hit) {
-          near++;
-          nearSpan += hit.span;
-          nearNets.add(net(other));
-          missing += hit.missing;
-        }
-        if (collinearOverlap(a, b, c, d)) {
-          const axis = Math.abs(a.x - b.x) < EPS ? 'y' : 'x';
-          overlap +=
-            Math.min(Math.max(a[axis], b[axis]), Math.max(c[axis], d[axis])) -
-            Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis]));
-        }
-      }
-  return { near, nearSpan, missing, overlap, nearNets, contactNets, contacts };
-}
 const better = (a, b) =>
   !b || a.some((v, i) => v < b[i] - EPS && a.slice(0, i).every((w, j) => Math.abs(w - b[j]) < EPS));
 
@@ -112,6 +38,8 @@ export function separateApproachSpacing(result, compiled) {
 
 function repairSpacing(result, compiled, allowBatch) {
   if (result.connections.length < 2) return;
+  const initialIssues = parallelApproachIssues(result.connections);
+  if (!initialIssues.length) return;
   const model = compiled._signalOriginal ?? compiled,
     refs = new Map(model.connections.map((e) => [e.id, e]));
   const nodes = [...result.modules, ...result.groups],
@@ -148,6 +76,9 @@ function repairSpacing(result, compiled, allowBatch) {
   scene.width = Math.max(...points.map((p) => p.x)) - scene.x;
   scene.height = Math.max(...points.map((p) => p.y)) - scene.y;
   const port = (end) => owners.get(end.moduleId)?.ports.find((p) => p.id === end.portId);
+  const terminalBoxes = (result.terminals ?? [])
+    .filter((t) => !t.style.hidden)
+    .map((t) => inflate(t.labelBounds, 3));
   const protectedGroup = (id) => {
     const g = groupRefs.get(id);
     return g && (g.collapsed || g.portMode === 'boundary' || g.type !== 'container');
@@ -189,7 +120,7 @@ function repairSpacing(result, compiled, allowBatch) {
     return true;
   }
   for (let iteration = 0; iteration < 12; iteration++) {
-    const issues = parallelApproachIssues(result.connections);
+    const issues = iteration === 0 ? initialIssues : parallelApproachIssues(result.connections);
     if (!issues.length) break;
     const affected = new Set(issues.flatMap((i) => [i.a, i.b]));
     let best = null,
@@ -230,8 +161,8 @@ function repairSpacing(result, compiled, allowBatch) {
         continue;
       const others = result.connections.filter((e) => e !== edge && net(e) !== net(edge)),
         own = result.connections.filter((e) => e !== edge && net(e) === net(edge));
-      const peers = others.map((edge) => ({ edge, segments: sectionSegments(edge.sections) }));
-      const old = localQuality(edge, edge.sections, peers),
+      const scoreRoute = createLocalScorer(edge, others);
+      const old = scoreRoute(edge.sections),
         length = routeMetrics(edge.sections.flatMap((s) => s.points)).length;
       const gap = Math.max(
         ...others.filter((e) => old.nearNets.has(net(e))).map((e) => wireClearance(edge, e)),
@@ -240,6 +171,17 @@ function repairSpacing(result, compiled, allowBatch) {
         ...ancestors(model, ref.source.moduleId),
         ...ancestors(model, ref.target.moduleId),
       ]);
+      // All candidate rails for this edge see the same anchors and clearance.
+      const clearance = preferredClearance(ref);
+      const obstacles = nodes
+        .filter((n) => !exempt.has(n.id))
+        .map((node) => ({
+          node,
+          box: inflate(node, clearance),
+          source: node.id === ref.source.moduleId ? port(ref.source) : null,
+          target: node.id === ref.target.moduleId ? port(ref.target) : null,
+        }));
+      const inkBounds = inflate(scene, -lineWidth(edge) / 2);
       let scope = ref.scope ? owners.get(ref.scope) : null;
       if (
         groupRefs.get(ref.scope)?.type === 'container' &&
@@ -281,8 +223,7 @@ function repairSpacing(result, compiled, allowBatch) {
               continue;
             const replacement = path.map((p) => ({ ...p }));
             replacement[k][axis] = replacement[k + 1][axis] = coordinate;
-            const changed = replacement.slice(k - 1, k + 3),
-              inkBounds = inflate(scene, -lineWidth(edge) / 2);
+            const changed = replacement.slice(k - 1, k + 3);
             if (
               !changed.every(
                 (p) =>
@@ -296,17 +237,14 @@ function repairSpacing(result, compiled, allowBatch) {
             if (
               segments.some(
                 ([p, q]) =>
-                  nodes.some((n) => {
-                    if (exempt.has(n.id)) return false;
+                  obstacles.some(({ node, box, source, target }) => {
                     const attachment =
-                      (n.id === ref.source.moduleId && [p, q].some((x) => samePoint(x, port(ref.source)))) ||
-                      (n.id === ref.target.moduleId && [p, q].some((x) => samePoint(x, port(ref.target))));
-                    return segmentCrossesInterior(p, q, inflate(n, attachment ? 0 : preferredClearance(ref)));
+                      (source && (samePoint(p, source) || samePoint(q, source))) ||
+                      (target && (samePoint(p, target) || samePoint(q, target)));
+                    return segmentCrossesInterior(p, q, attachment ? node : box);
                   }) ||
                   labels.some((box) => segmentCrossesInterior(p, q, box)) ||
-                  (result.terminals ?? []).some(
-                    (t) => !t.style.hidden && segmentCrossesInterior(p, q, inflate(t.labelBounds, 3)),
-                  ),
+                  terminalBoxes.some((box) => segmentCrossesInterior(p, q, box)),
               )
             )
               continue;
@@ -314,7 +252,7 @@ function repairSpacing(result, compiled, allowBatch) {
               i === s ? { ...section, points: replacement } : section,
             );
             if (!attachmentSafe(edge.sections, sections, ref)) continue;
-            const quality = localQuality(edge, sections, peers);
+            const quality = scoreRoute(sections);
             // Moving a long rail past a peer can briefly align their returns.
             // Try separating the shorter overlap on a draft before publishing.
             const shorterOverlap =

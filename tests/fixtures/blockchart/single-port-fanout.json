@@ -1,0 +1,198 @@
+{
+  "version": 1,
+  "diagram": {
+    "name": "Multiple ports register access",
+    "style": {
+      "module": {
+        "borderColor": "#6A8194",
+        "fillColor": "#F1F6FA",
+        "label": {
+          "color": "#172E44",
+          "fontSize": 16
+        },
+        "portLabel": {
+          "fontSize": 16
+        },
+        "inputPortLabel": {
+          "fontSize": 16
+        },
+        "outputPortLabel": {
+          "fontSize": 16
+        }
+      },
+      "caption": {
+        "fontSize": 12,
+        "color": "#364D60"
+      },
+      "text": {
+        "fontSize": 16
+      },
+      "group": {
+        "label": {
+          "fontSize": 16
+        },
+        "portLabel": {
+          "fontSize": 16
+        }
+      },
+      "terminal": {
+        "fontSize": 16
+      },
+      "connection": {
+        "label": {
+          "fontSize": 16
+        }
+      }
+    }
+  },
+  "modules": [
+    {
+      "id": "Component0",
+      "label": "Component 0",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "Component1",
+      "label": "Component 1",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "Component2",
+      "label": "Component 2",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    },
+    {
+      "id": "Component3",
+      "label": "Component 3",
+      "ports": [
+        {
+          "id": "high",
+          "label": "High",
+          "direction": "inout",
+          "side": "left"
+        },
+        {
+          "id": "low",
+          "label": "Low",
+          "direction": "inout",
+          "side": "left"
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "Core",
+      "type": "boundary",
+      "label": "core",
+      "members": [
+        "Component0",
+        "Component1",
+        "Component2",
+        "Component3"
+      ],
+      "ports": [
+        {
+          "id": "high",
+          "label": "Port 0 (high priority)",
+          "direction": "inout",
+          "side": "left"
+        }
+      ],
+      "style": {
+        "borderColor": "#6A8194",
+        "fillColor": "#FCFDFE"
+      },
+      "collapsed": false,
+      "layout": {
+        "type": "grid",
+        "cells": [
+          [
+            "Component0"
+          ],
+          [
+            "Component1"
+          ],
+          [
+            "Component2"
+          ],
+          [
+            "Component3"
+          ]
+        ]
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "HighPort",
+      "from": "Core.high",
+      "to": [
+        {
+          "endpoint": "Component0.high",
+          "constraint": false
+        },
+        {
+          "endpoint": "Component1.high",
+          "constraint": false
+        },
+        {
+          "endpoint": "Component2.high",
+          "constraint": false
+        },
+        {
+          "endpoint": "Component3.high",
+          "constraint": false
+        }
+      ],
+      "direction": "both",
+      "style": {
+        "strokeColor": "#963F20",
+        "strokeWidth": 1.7
+      }
+    }
+  ],
+  "layout": {
+    "direction": "right",
+    "layerSpacing": 60
+  }
+}

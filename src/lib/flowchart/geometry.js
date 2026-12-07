@@ -34,3 +34,23 @@ export function nodeText(node) {
   };
   return { position, bounds: textBounds(node.label, position, { ...node.style, padding: 0 }) };
 }
+
+/** Drop duplicate and collinear forward points while retaining reversals. */
+export const simplifyOrthogonalPoints = (points) => {
+  const out = [];
+  for (const p of points) {
+    if (out.length && Math.hypot(p.x - out.at(-1).x, p.y - out.at(-1).y) < 1e-6) continue;
+    out.push({ ...p });
+    while (out.length >= 3) {
+      const [a, b, c] = out.slice(-3);
+      if (
+        ((Math.abs(a.x - b.x) < 1e-6 && Math.abs(b.x - c.x) < 1e-6) ||
+          (Math.abs(a.y - b.y) < 1e-6 && Math.abs(b.y - c.y) < 1e-6)) &&
+        (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y) >= 0
+      )
+        out.splice(-2, 1);
+      else break;
+    }
+  }
+  return out;
+};

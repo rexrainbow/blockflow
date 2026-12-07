@@ -47,7 +47,7 @@ function linkText(link, document) {
   return labelText;
 }
 
-function wrapLabel(text, maxWidth) {
+export function wrapLabel(text, maxWidth) {
   const lines = [];
   let line = '';
   for (const word of text.split(/\s+/)) {
@@ -69,7 +69,10 @@ function wrapLabel(text, maxWidth) {
 }
 
 /** Plan in author order. Growth is calculated before any endpoint y is positioned. */
-export function layoutLinks(document, { from, to, left, right, top, laneHeight, pixelsPerTick, linkRoute }) {
+export function layoutLinks(
+  document,
+  { from, to, left, right, top, laneHeight, pixelsPerTick, linkRoute, labelRight = Infinity },
+) {
   const edges = new Map();
   document.signals.forEach((s, signalIndex) =>
     s.changes.forEach(([t, , id], i) => {
@@ -154,10 +157,10 @@ export function layoutLinks(document, { from, to, left, right, top, laneHeight, 
       }
     }
   for (const p of plans) if (p.dense) p.route = 'arc';
-  if (plans.some((p) => p.route === 'arc')) {
+  if (plans.some((p) => p.route === 'arc') || Number.isFinite(labelRight)) {
     for (const p of plans) {
-      const cap = 144;
-      if (p.route !== 'rail' && p.labelWidth > cap) {
+      const cap = Number.isFinite(labelRight) ? Math.min(144, labelRight - left - 16) : 144;
+      if ((p.route !== 'rail' || Number.isFinite(labelRight)) && p.labelWidth > cap) {
         p.lines = wrapLabel(p.labelText, cap);
         p.labelWidth = Math.max(...p.lines.map(textWidth));
         p.labelHeight = 16 + (p.lines.length - 1) * 14;
@@ -294,14 +297,32 @@ export function layoutLinks(document, { from, to, left, right, top, laneHeight, 
         ];
         // A fallback has no free local track. Its measurement gets its own footer row,
         // so dimension text never occupies a waveform or an already allocated gutter.
-        if (link.delay !== undefined) y = laneAreaBottom + 26 + footerRows++ * TRACK_HEIGHT;
+        if (Number.isFinite(labelRight)) {
+          y = laneAreaBottom + 26 + footerRows * TRACK_HEIGHT;
+          footerRows += Math.max(
+            1,
+            Math.ceil(((plan.labelHeight ?? 16) + (link.delay !== undefined ? 18 : 0)) / TRACK_HEIGHT),
+          );
+        } else if (link.delay !== undefined) y = laneAreaBottom + 26 + footerRows++ * TRACK_HEIGHT;
         else {
           y = (ay + by) / 2 + 8;
           labelX = rail + 3;
         }
       }
       const dimension =
-        link.delay === undefined ? undefined : { x1: a.x, x2: b.x, y: y + 10, delay: link.delay };
+        link.delay === undefined
+          ? undefined
+          : {
+              x1: a.x,
+              x2: b.x,
+              y:
+                y +
+                10 +
+                (route === 'rail' && Number.isFinite(labelRight)
+                  ? Math.max(0, (plan.labelHeight ?? 16) - 16)
+                  : 0),
+              delay: link.delay,
+            };
       const label = labelText
         ? {
             text: labelText,
@@ -312,6 +333,8 @@ export function layoutLinks(document, { from, to, left, right, top, laneHeight, 
             y: y - 8,
           }
         : undefined;
+      if (label && route === 'rail' && Number.isFinite(labelRight))
+        label.x = Math.max(left + 3, Math.min(label.x, labelRight - label.width - 8));
       const arrowDirection =
         route === 'local'
           ? { x: plan.controls.arrowX, y: 0 }
@@ -355,12 +378,16 @@ export function layoutLinks(document, { from, to, left, right, top, laneHeight, 
     });
     // Labels have a dedicated row but short tick intervals cannot contain the text.
     // Move text past any route stroke or earlier label occupying its measured band.
-    const failed = placeLocalAnnotations(linkRoutes, gutters, left, allowFar);
+    const failed = placeLocalAnnotations(linkRoutes, gutters, left, allowFar, labelRight);
     if (failed !== undefined) return { failed };
     const placed = linkRoutes.filter((r) => r.route !== 'rail' && r.label).map((r) => r.label);
     for (const route of linkRoutes) {
       const label = route.label;
       if (!label || route.route !== 'rail') continue;
+      if (Number.isFinite(labelRight)) {
+        placed.push(label);
+        continue;
+      }
       const low = label.y - 12,
         high = label.y + 4,
         obstacles = [];

@@ -586,7 +586,7 @@ The editor exposes them in Connection style > Label; blank values inherit defaul
 ```
 
 The snippet is the value of `style.label`. See `examples/blockchart/connection-labels.json` for a
-complete diagram (Agent Kit users can author the same style directly).
+complete diagram (CLI users can author the same style directly).
 
 ## Runtime ownership
 
@@ -594,7 +594,7 @@ Hardware diagram implementation lives in `src/lib/blockchart`. Existing public e
 `src/lib/index.js`, `node.js`, `browser.js` and `export/dom.js` retain their exports.
 Flowchart uses a separate schema and runtime under `src/lib/flowchart`; see
 [Flowchart documentation](flowchart.md). Do not feed Flowchart JSON to the Blockchart CLI
-or Agent Kit. Both domains use the tools in `src/lib/shared`.
+or CLI. Both domains use the tools in `src/lib/shared`.
 
 ## Diagram style defaults
 

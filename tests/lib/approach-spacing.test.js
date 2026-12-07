@@ -570,7 +570,8 @@ test('multiple-ports Grid separates Low2/Low3 and inward Boundary-port rails wit
         );
   }
   const external = layout.connections.find((e) => e.netId === 'ExternalLow3');
-  assert.equal(external.routingInfo.approachSpacing, 'separated');
+  assert.equal(external.routingInfo.reason, 'boundary-access');
+  assert.equal(frame.ports.find((p) => p.id === 'low3').boundaryAlignment, 'peer');
   assert.ok(
     external.sections[0].points[1].x > external.sections[0].points[0].x,
     'Boundary left port escapes inward',

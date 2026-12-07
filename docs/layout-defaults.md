@@ -6,7 +6,7 @@ is no longer supported: both schema validation and the runtime reject it, includ
 density field or compatibility branch. Nested and scoped layouts use the same rules.
 
 The public `createDiagramModel`, `layoutDiagram`, SVG/PNG exports and standalone
-Agent Kit share this engine. JSON export preserves authored values and omissions;
+CLI share this engine. JSON export preserves authored values and omissions;
 derived padding, virtual label nodes, adjusted Ports and Terminal positions stay internal.
 
 ## Defaults and precedence

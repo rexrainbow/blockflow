@@ -5,7 +5,7 @@ import { build } from 'vite';
 import * as c from '../../../src/editor/statechart/commands.js';
 import { runLayoutJob } from '../../../src/editor/statechart/layout-job.js';
 import { LayoutService } from '../../../src/editor/statechart/services/layout.js';
-import { convertStatechart } from '../../../src/agent-kit/statechart-converter.js';
+import { convertStatechart } from '../../../src/cli/statechart-converter.js';
 test('immutable state/transition edits retain identity and validate failures atomically', () => {
   const raw = c.addState(c.emptyDocument(), { label: 'Work' }),
     before = structuredClone(raw);

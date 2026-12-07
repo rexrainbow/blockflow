@@ -10,8 +10,8 @@ contract in `gui-integration.md`, then choose the interaction design. Keep only 
 current GUI reply in that mailbox; lasting behavior belongs in `docs/studio.md`,
 `DESIGN.md` or `UX-CONTRACT.md` where appropriate.
 
-Do not edit `schema/`, `src/lib/`, `src/agent-kit/`, runtime conversion/build scripts
-or generated Agent Kit files. If the GUI needs an engine capability or different
+Do not edit `schema/`, `src/lib/`, `src/cli/`, runtime conversion/build scripts
+or generated CLI files. If the GUI needs an engine capability or different
 validation semantics, describe the current contract-change request in root
 `issues.md` and hand it back to Codex. Do not duplicate engine validation,
 routing or rendering in GUI code to bypass the contract.

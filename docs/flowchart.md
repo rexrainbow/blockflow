@@ -5,7 +5,7 @@ SVG and PNG. It has no editor, network dependency or executable workflow behavio
 ELK places nodes and groups; shared orthogonal routing keeps the final paths clear of node
 bodies and attached notes. JSON has its own [schema](../schema/flowchart.schema.json).
 
-A [standalone Agent Kit](../agent-kit/README.md) bundles this runtime into
+A [standalone CLI](../cli/README.md) bundles this runtime into
 `flowchart-convert.mjs` plus its Schema. It runs without npm installation or this checkout
 and supports JSON/SVG. The project CLI below additionally exports PNG through Sharp.
 

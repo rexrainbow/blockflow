@@ -1,8 +1,8 @@
 // End-to-end checks for blockflow Studio (src/studio).
-// The canvas must draw exactly what the agent-kit converter produces for the same JSON.
+// The canvas must draw exactly what the cli converter produces for the same JSON.
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { convertDiagram } from '../src/agent-kit/blockchart-converter.js';
+import { convertDiagram } from '../src/cli/blockchart-converter.js';
 
 // The bundled list, read from src/studio/blockchart/examples.js so the tests follow it.
 const EXAMPLES = [
@@ -1087,6 +1087,53 @@ test('Net junction dots: drawn as the converter, picked by their disk, never sav
   await expect
     .poll(() => page.evaluate(() => window.__studio.store.selection))
     .toMatchObject({ type: 'net', index: 0 });
+
+  // On a run several branches draw, a click selects the whole Net; on a branch's own run, that
+  // branch (the nearest line wins over a wider hit stroke drawn on top).
+  const runs = await page.evaluate(() => {
+    const L = window.__studio.store.layout.layout;
+    const on = (c, p) =>
+      c.sections.some((s) =>
+        s.points.slice(1).some((b, i) => {
+          const a = s.points[i],
+            dx = b.x - a.x,
+            dy = b.y - a.y,
+            len = dx * dx + dy * dy;
+          const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len)) : 0;
+          return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)) < 0.5;
+        }),
+      );
+    const found = { shared: null, own: null };
+    for (const c of L.connections)
+      for (const s of c.sections)
+        for (let i = 1; i < s.points.length; i++) {
+          const a = s.points[i - 1],
+            b = s.points[i];
+          if (Math.hypot(b.x - a.x, b.y - a.y) < 12) continue;
+          const p = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+          const owners = L.connections.filter((o) => on(o, p));
+          if (owners.length > 1) found.shared ??= p;
+          else found.own ??= { p, branch: c.branchIndex };
+        }
+    return found;
+  });
+  expect(runs.shared && runs.own).toBeTruthy();
+  const clickLayout = async (p) => {
+    const at = await page.evaluate((p) => {
+      const c = window.__studio.canvas;
+      const r = c.el.getBoundingClientRect();
+      c.camera.z = 3;
+      c.camera.x = r.width / 2 - (p.x + c.margin) * 3;
+      c.camera.y = r.height / 2 - (p.y + c.margin) * 3;
+      c.applyCamera();
+      window.__studio.select(null);
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }, p);
+    await page.mouse.click(at.x, at.y);
+    return page.evaluate(() => window.__studio.store.selection);
+  };
+  expect(await clickLayout(runs.shared)).toEqual({ type: 'net', index: 0 });
+  expect(await clickLayout(runs.own.p)).toEqual({ type: 'net', index: 0, branch: runs.own.branch });
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),

@@ -200,6 +200,61 @@ test('diagramFingerprint is stable and changes with the diagram', async () => {
   assert.notEqual(await diagramFingerprint(a), await diagramFingerprint(b));
 });
 
+test('chapters bind wires, notes, SVG definitions and waveform ports to their own diagram', async () => {
+  const drawing = (dest, width) => `<svg viewBox="0 0 ${width} 30"><defs><mask id="mask0"/></defs>
+    <g data-role="block" data-module="Shared"/><g data-role="block" data-module="${dest}"/>
+    <path mask="url(#mask0)" data-role="connection-path" data-from="Timer.tick" data-to="${dest}.in"/></svg>`;
+  const svgs = { single: drawing('Left', 100), ['__proto__']: drawing('Right', 200) };
+  const waveform = (await example('signal-path.story.json')).chapters[0].waveform;
+  const chapter = (dest) => ({
+    waveform,
+    steps: [
+      { hops: [{ wires: [`Timer.tick -> ${dest}.in`] }], notes: [{ module: 'Shared', text: 'shared ID' }] },
+    ],
+  });
+  const story = parseStory({
+    diagrams: Object.keys(svgs).map((id) => ({ id, name: 'Same' })),
+    chapters: [chapter('Left'), { ...chapter('Right'), diagram: '__proto__' }],
+  });
+  const index = {
+    diagrams: Object.fromEntries(Object.entries(svgs).map(([id, svg]) => [id, svgIndex(svg)])),
+  };
+  const data = presentationData({ svgs, story });
+  assert.deepEqual(data.problems, []);
+  assert.equal(story.chapters[0].diagram, undefined);
+  for (const [i, id] of ['single', '__proto__'].entries()) {
+    const dest = i ? 'Right' : 'Left';
+    assert.equal(data.chapters[i].diagram, id);
+    assert.equal(data.chapters[i].view.w, (i + 1) * 100);
+    assert.ok(data.diagrams[id].svg.includes(`mask="url(#blockflow-story-diagram-${i}-mask0)"`));
+    assert.ok(data.diagrams[id].svg.includes(`id="blockflow-story-diagram-${i}-mask0"`));
+    assert.deepEqual(data.chapters[i].waveformView.portWires.tick, [
+      { from: 'Timer.tick', to: dest + '.in' },
+    ]);
+  }
+  assert.deepEqual(data.view, data.diagrams.single.view);
+  const ops = [{ op: 'add', path: '/chapters/0/diagram', value: '__proto__' }];
+  assert.deepEqual(applyStoryOps(story, ops, index, { allowMissing: true }).problems, [
+    { ci: 0, si: 0, diagram: '__proto__', type: 'wire', ref: 'Timer.tick -> Left.in' },
+  ]);
+  assert.throws(() => applyStoryOps(story, ops, index), /chapters\[0\].*__proto__.*Left.in/);
+  story.chapters[1].diagram = 'unlisted';
+  assert.deepEqual(storyProblems(story, index), [
+    { ci: 1, diagram: 'unlisted', type: 'diagram', ref: 'unlisted' },
+  ]);
+  assert.throws(() => presentationData({ svgs, story }), /chapters\[1\].diagram.*unlisted/);
+  assert.throws(() => parseStory({ ...story, diagram: { name: 'Same' } }), /either diagram or diagrams/);
+  assert.throws(
+    () => parseStory({ ...story, diagrams: [...story.diagrams, story.diagrams[0]] }),
+    /duplicate diagram ID single/,
+  );
+  assert.throws(() => parseStory({ ...story, diagrams: [] }), /diagrams/);
+  story.chapters.length = 1;
+  assert.deepEqual(storyProblems(story, { diagrams: { single: index.diagrams.single } }), [
+    { diagram: '__proto__', type: 'diagram', ref: '__proto__' },
+  ]);
+});
+
 test('normalized Stories satisfy the distributed schema, including edited chapters, notes and waves', async () => {
   const schema = JSON.parse(await readFile(new URL('../../schema/story.schema.json', import.meta.url)));
   const waveformSchema = JSON.parse(
@@ -336,11 +391,19 @@ test('Story waveform presentation carries SVG geometry and fan-out port associat
   assert.match(data.chapters[2].waveformView.svg, /blockflow-story-waveform-2/);
   assert.notEqual(view.svg, data.chapters[2].waveformView.svg);
   assert.equal(view.left + (1 - view.from) * view.pixelsPerTick, 184);
-  assert.equal(view.lanes.tick, 92);
-  const { layoutWaveform } = await import('../../src/lib/waveform/index.js');
+  assert.equal(view.annotationRow.rowCount, 1);
+  assert.equal(view.lanes.tick, 124);
+  const { layoutWaveform, renderWaveformSvg } = await import('../../src/lib/waveform/index.js');
+  assert.equal(
+    view.svg,
+    renderWaveformSvg(story.chapters[0].waveform, { idPrefix: 'blockflow-story-waveform-0' }),
+  );
   const waveLayout = layoutWaveform(story.chapters[0].waveform);
   assert.equal(view.lanes.start, waveLayout.lanes[1].y);
   assert.equal(view.lanesBottom, waveLayout.lanesBottom);
+  assert.deepEqual(view.annotationRow, waveLayout.annotationRow);
+  assert.deepEqual(view.markerAnnotations, waveLayout.markerAnnotations);
+  assert.deepEqual(view.markers, waveLayout.markers);
   assert.equal(view.plotBottom, waveLayout.plotBottom);
   assert.ok(view.lanesBottom < view.plotBottom && view.plotBottom < view.height);
   assert.ok(view.lanes.start > view.lanes.tick + 56, 'gutter growth reaches Story geometry');

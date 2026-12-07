@@ -241,6 +241,10 @@
 .pv-wf-focus [data-marker]:not(.pv-wf-on) {
   opacity: 0.22;
 }
+/* A step that focuses one window of a waveform view dims the other windows. */
+.pv-wf-dim {
+  opacity: 0.3;
+}
 .pv-wave-band {
   fill: var(--pv-event);
   fill-opacity: 0.07;

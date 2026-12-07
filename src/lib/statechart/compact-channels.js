@@ -1,4 +1,4 @@
-import { labelConflicts, segmentCrossesBox, segments } from './label-layout.js';
+import { labelConflicts, segmentCrossesBox, segments } from './label-conflicts.js';
 import { routeQuality } from './topology.js';
 import { textSize } from '../shared/text.js';
 

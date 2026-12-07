@@ -1,6 +1,6 @@
 import { LAYOUT_DEFAULTS } from '../layout-defaults.js';
 import { translateNode, translatePort } from './translate.js';
-import { commitRoutedTrial } from './routing-trial.js';
+import { createPortTrial } from './port-trial.js';
 import { labelWarnings } from './layout-preview.js';
 import { ancestors, parentOf } from '../hierarchy.js';
 import { defaultSide, sideVector } from '../port-sides.js';
@@ -407,11 +407,11 @@ function search(result, model, includeTerminals) {
         ].filter(([e, v]) => e.group && Math.abs(v - e.p[axis]) > EPS);
         if (!moves.length) continue;
         if (++trials > 128) break;
-        const trial = structuredClone(result),
-          groups = moves.map(([e]) => e.group);
+        const groups = moves.map(([e]) => e.group);
+        const trial = createPortTrial(result, groups);
         for (const [e, value] of moves)
-          slide(trial, e.group, getPort(result, e.group)[axis] + value - e.p[axis]);
-        if (!valid(trial, groups)) continue;
+          slide(trial.layout, e.group, getPort(result, e.group)[axis] + value - e.p[axis]);
+        if (!valid(trial.layout, groups)) continue;
         const moved = new Set(
           groups.flatMap((g) => [
             g.key,
@@ -427,12 +427,9 @@ function search(result, model, includeTerminals) {
         );
         let next;
         if (
-          commitRoutedTrial(result, trial, model, {
-            selected: affected,
-            accept: (candidate) => {
-              next = quality(candidate, model, records);
-              return better(next, score);
-            },
+          trial.commit(model, affected, (candidate) => {
+            next = quality(candidate, model, records);
+            return better(next, score);
           })
         ) {
           score = next;

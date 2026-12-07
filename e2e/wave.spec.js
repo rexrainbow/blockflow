@@ -186,9 +186,12 @@ test('the AXI4-Lite write example: File menu, no problems, each handshake link j
   const texts = await page.evaluate(() =>
     [...window.__wave.sheet.querySelectorAll('text')].map((t) => t.textContent),
   );
-  expect(texts).toEqual(
-    expect.arrayContaining(['T 0', 'AW handshake', 'W handshake', 'B handshake', 'OKAY']),
+  expect(texts).toEqual(expect.arrayContaining(['T 0', 'OKAY']));
+  // Marker captions are one line and may be cut with "…"; the full label is the marker's title.
+  const titles = await page.evaluate(() =>
+    [...window.__wave.sheet.querySelectorAll('[data-marker] > title')].map((t) => t.textContent),
   );
+  expect(titles).toEqual(['AW handshake', 'W handshake', 'B handshake']);
 });
 
 test('a long waveform: full names, tick numbers apart, Fit uses the width, names and time axis stay pinned while scrolling', async ({
@@ -707,10 +710,11 @@ test('links: a curve between neighbouring lanes, an arc across lanes, every part
   }
   // Where the arc crosses the TX lane next to its fall at t 6, the stroke under the pointer
   // selects the arc rather than that transition (which belongs to neither end of the link).
-  // At 24 px/tick the arc passes 4 px from the fall, inside the 6 px transition grab zone.
+  // At 30 px/tick the arc passes 2 px from the fall (its runtime clearance), inside the 6 px
+  // transition grab zone.
   const crossing = await page.evaluate(() => {
     const w = window.__wave;
-    w.zoom = 24;
+    w.zoom = 30;
     w.render();
     const g = w.sheet.querySelectorAll('[data-link]')[1];
     const path = g.querySelector('[data-role="link-path"]'),
@@ -757,4 +761,209 @@ test('links: a curve between neighbouring lanes, an arc across lanes, every part
   expect(options.linkRoute).toBe('rail');
   expect(await readFile(await file.path(), 'utf8')).toBe(renderWaveformSvg(current, options) + '\n');
   await page.locator('[data-fid="link-route-auto"]').click();
+});
+
+test('a link stroke under the pointer wins over the padded box of another link’s label or dimension', async ({
+  page,
+}) => {
+  const local = await fixture('local-routing.json');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'local-routing.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(local),
+  });
+  await expect(page.locator('.wv-sheet svg')).toBeVisible();
+  // At 24 px/tick, the e3 -> e2 curve crosses the 4 px pad around the e0 -> e6 delay dimension.
+  // Candidates are found in sheet units (1:1 with CSS px), then scrolled to the middle of the view.
+  const spot = await page.evaluate(() => {
+    const w = window.__wave;
+    w.zoom = 24;
+    w.render();
+    const groups = [...w.sheet.querySelectorAll('[data-link]')];
+    const labels = groups.flatMap((g) =>
+      [...g.querySelectorAll('[data-role="link-label"], [data-role="delay-dimension"]')].map((t) => ({
+        g,
+        b: t.getBBox(),
+      })),
+    );
+    const inside = (p, b, pad) =>
+      p.x >= b.x - pad && p.x <= b.x + b.width + pad && p.y >= b.y - pad && p.y <= b.y + b.height + pad;
+    for (const g of groups) {
+      const path = g.querySelector('[data-role="link-path"]');
+      const L = path.getTotalLength();
+      for (let i = 0; i <= 600; i++) {
+        const q = path.getPointAtLength((L * i) / 600);
+        if (!labels.some(({ g: o, b }) => o !== g && inside(q, b, 4) && !inside(q, b, 0))) continue;
+        const r = w.scroller.getBoundingClientRect();
+        let m = path.getScreenCTM();
+        w.scroller.scrollLeft += m.a * q.x + m.e - (r.left + r.width / 2);
+        w.scroller.scrollTop += m.d * q.y + m.f - (r.top + r.height / 2);
+        m = path.getScreenCTM();
+        const v = { x: m.a * q.x + m.c * q.y + m.e, y: m.b * q.x + m.d * q.y + m.f };
+        const top = document.elementsFromPoint(v.x, v.y).find((el) => el.closest('[data-link]'));
+        if (top?.dataset.role === 'link-path' && top.closest('[data-link]') === g)
+          return {
+            ...v,
+            index: w.doc.links.findIndex((l) => l.from === g.dataset.fromEdge && l.to === g.dataset.toEdge),
+          };
+      }
+    }
+    return null;
+  });
+  expect(spot).not.toBeNull();
+  await page.keyboard.press('Escape');
+  await page.mouse.click(spot.x, spot.y);
+  expect(await page.evaluate(() => window.__wave.sel)).toEqual({ type: 'link', index: spot.index });
+});
+
+test('views: stacked windows drawn by the runtime, hits scoped by window, lanes hidden per window, Undo', async ({
+  page,
+}) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const staged = await readFile(new URL('../examples/waveform/staged-capture.json', import.meta.url), 'utf8');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'staged.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(staged),
+  });
+  await expect(page.locator('.wv-sheet svg')).toBeVisible();
+  const original = await doc(page);
+  await page.locator('[data-fid="wave-view"]').selectOption('stages');
+  await expect(page.locator('.wv-sheet [data-role="waveform-panel"]')).toHaveCount(3);
+  // The stage is the runtime's view SVG, parsed as the browser parses any markup.
+  const same = await page.evaluate(
+    (text) => {
+      const probe = document.createElement('div');
+      probe.innerHTML = text;
+      return probe.innerHTML === window.__wave.sheet.innerHTML;
+    },
+    renderWaveformSvg(original, await page.evaluate(() => window.__wave.viewOptions())),
+  );
+  expect(same).toBe(true);
+
+  // guard_start (t 40) is drawn in two windows: either copy selects the one transition.
+  const point = (win, sig, t) =>
+    page.evaluate(
+      ({ win, sig, t }) => {
+        const w = window.__wave,
+          p = w.viewLayout.panels.find((x) => x.id === win);
+        const lane = p.lanes.find((l) => l.id === sig);
+        const r = w.scroller.getBoundingClientRect();
+        w.scroller.scrollTop += lane.y + w.canvas.getBoundingClientRect().top - (r.top + r.height / 2);
+        const c = w.canvas.getBoundingClientRect();
+        return { x: c.left + lane.edges.find((e) => e.t === t).x, y: c.top + lane.y };
+      },
+      { win, sig, t },
+    );
+  for (const win of ['transmit', 'turnaround']) {
+    await page.keyboard.press('Escape');
+    const at = await point(win, 'guard', 40);
+    await page.mouse.click(at.x, at.y);
+    expect(await page.evaluate(() => window.__wave.sel)).toEqual({
+      type: 'edge',
+      signalId: 'guard',
+      t: 40,
+      id: 'guard_start',
+    });
+  }
+
+  // A panel title selects its window; unchecking a lane hides it there only.
+  await page.evaluate(() => window.__wave.select({ type: 'window', viewId: 'stages', windowId: 'receive' }));
+  await page.locator('[data-fid="win-lane-reply"]').uncheck();
+  expect((await doc(page)).views[0].windows[2].hide).toEqual(['request', 'tx', 'guard', 'reply']);
+  expect(
+    await page.evaluate(() => window.__wave.viewLayout.panels.map((p) => p.lanes.map((l) => l.id).join(','))),
+  ).toEqual(['request,tx,guard', 'tx,guard,rx', 'rx']);
+  // An invalid range is kept as a problem and drawn as the runtime's placeholder.
+  await page.locator('[data-fid="win-from"]').fill('130');
+  await page.locator('[data-fid="win-from"]').press('Enter');
+  expect(await page.evaluate(() => window.__wave.problems.map((p) => p.code))).toContain('WINDOW_RANGE');
+  // A new signal shows in every window; renaming it renames it in the hide lists.
+  await page.evaluate(() => window.__wave.addSignal(1));
+  await page.locator('[data-fid="s-win-stages-transmit"]').uncheck();
+  await page.locator('[data-fid="s-id"]').fill('extra');
+  await page.locator('[data-fid="s-id"]').press('Enter');
+  expect((await doc(page)).views[0].windows[0].hide).toEqual(['rx', 'reply', 'extra']);
+  await page.evaluate(() => document.activeElement?.blur());
+  for (let i = 0; i < 5; i++) await page.keyboard.press('Control+z');
+  expect(await doc(page)).toEqual(original);
+
+  // Export draws the view at the page width; the timeline comes back unchanged.
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    page.evaluate(() => window.__wave.exportSvg()),
+  ]);
+  const options = await page.evaluate(() => window.__wave.exportOptions());
+  expect(options).toMatchObject({ view: 'stages', width: 1200 });
+  expect(await readFile(await file.path(), 'utf8')).toBe(renderWaveformSvg(original, options) + '\n');
+  await page.locator('[data-fid="wave-view"]').selectOption('');
+  await expect(page.locator('.wv-sheet [data-role="waveform-panel"]')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('markers: the annotation row under the axis selects them; descriptions are tooltips only', async ({
+  page,
+}) => {
+  const staged = await readFile(new URL('../examples/waveform/staged-capture.json', import.meta.url), 'utf8');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'staged.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(staged),
+  });
+  await expect(page.locator('.wv-sheet svg')).toBeVisible();
+  // A bar, a flag and a caption, at their runtime boxes, on the timeline and in a window.
+  const clickBox = async (box) => {
+    const at = await page.evaluate((b) => {
+      const w = window.__wave,
+        r = w.scroller.getBoundingClientRect();
+      let c = w.canvas.getBoundingClientRect();
+      w.scroller.scrollLeft += c.left + b.x + b.width / 2 - (r.left + r.width / 2);
+      w.scroller.scrollTop += c.top + b.y + b.height / 2 - (r.top + r.height / 2);
+      c = w.canvas.getBoundingClientRect();
+      w.select(null);
+      return { x: c.left + b.x + b.width / 2, y: c.top + b.y + b.height / 2 };
+    }, box);
+    await page.mouse.click(at.x, at.y);
+    return page.evaluate(() => window.__wave.sel);
+  };
+  for (const view of ['', 'stages']) {
+    await page.locator('[data-fid="wave-view"]').selectOption(view);
+    const annotations = await page.evaluate(() => {
+      const w = window.__wave;
+      return w.viewLayout ? w.viewLayout.panels.flatMap((p) => p.markerAnnotations) : w.geo.markerAnnotations;
+    });
+    expect(annotations.length).toBeGreaterThan(0);
+    for (const m of annotations)
+      for (const box of [m.barBox, m.flagBox, m.captionBox].filter(Boolean))
+        expect(await clickBox(box)).toEqual({ type: 'marker', id: m.id });
+  }
+  // No span tint over the lanes: marker groups hold only row items, boundaries and captions.
+  const roles = await page.evaluate(() => [
+    ...new Set(
+      [...window.__wave.sheet.querySelectorAll('[data-marker] [data-role]')].map((n) => n.dataset.role),
+    ),
+  ]);
+  expect(roles.every((r) => r.startsWith('marker-'))).toBe(true);
+  expect(roles).not.toContain('marker-span');
+  // Description: set in the inspector, shown in the tooltip and the list hint, never drawn.
+  await page.evaluate(() => window.__wave.select({ type: 'marker', id: 'turnaround' }));
+  await page.locator('[data-fid="m-description"]').fill('Line released, receiver not yet enabled');
+  await page.locator('[data-fid="m-description"]').press('Enter');
+  const shown = await page.evaluate(() => ({
+    title: window.__wave.sheet.querySelector('[data-marker="turnaround"] title').textContent,
+    drawn: [...window.__wave.sheet.querySelectorAll('[data-marker="turnaround"] text')]
+      .map((t) => t.textContent)
+      .join(' '),
+  }));
+  expect(shown.title).toContain('Line released, receiver not yet enabled');
+  expect(shown.drawn).not.toContain('receiver');
+  await page.locator('[data-fid="m-description"]').fill('');
+  await page.locator('[data-fid="m-description"]').press('Enter');
+  expect((await doc(page)).markers.find((m) => m.id === 'turnaround')).not.toHaveProperty('description');
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('Control+z');
+  expect((await doc(page)).markers.find((m) => m.id === 'turnaround').description).toBe(
+    'Line released, receiver not yet enabled',
+  );
 });

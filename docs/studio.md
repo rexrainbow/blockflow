@@ -1,7 +1,7 @@
 # blockflow Studio (UI)
 
 `index.html` now loads **blockflow Studio** from `src/studio/`. The JSON schema, the layout engine
-(`src/lib/blockchart`), the converter (`src/agent-kit/blockchart-converter.js`) and the editor state layer
+(`src/lib/blockchart`), the converter (`src/cli/blockchart-converter.js`) and the editor state layer
 (`src/editor/state/commands.js`, `history.js`) and layout service (`src/editor/services/`) are unchanged and
 shared. The previous editor UI has been removed.
 
@@ -213,10 +213,12 @@ The runtime attaches computed `routingInfo` records to layout connections (appro
 spacing, channel corridors, distributed corridor tracks; contract:
 [Physical corridor distribution](blockchart-layout.md#physical-corridor-distribution)).
 Studio needs no controls for them: the canvas draws the returned SVG and picks wires
-from the final section points, so a moved rail is picked where it is drawn. A click
-within the hit stroke of a same-Net fork may pick the sibling branch there; the
-branch's own stretch beyond the fork picks that branch. These records stay in the
-layout result and are never saved.
+from the final section points, so a moved rail is picked where it is drawn. A click on a
+Net stroke selects the branch whose line is nearest the pointer, since a neighbouring
+branch's wider hit stroke may be on top. Where several branches draw the same run (a
+shared Boundary trunk, a single rail, a reused receiver rail), the click selects the whole
+Net instead of whichever branch is drawn last; each branch's own stretch selects that
+branch. These records stay in the layout result and are never saved.
 
 ## Paint-only edits
 
@@ -429,8 +431,9 @@ has no Story mode and no story code; it imports only `src/story/handoff.js`.
     storage (`blockflow.story.incoming`), removed when read and ignored after a minute.
   - Opening a story JSON or presentation HTML in the Studio keeps the current diagram and
     offers *Open Story editor*.
-  - In the Story editor, *Open…*, Ctrl+O or dropping a file accepts a Block diagram, a story
-    or an exported presentation. Flowcharts and statecharts are refused.
+  - In the Story editor, *Open…*, Ctrl+O or dropping files accepts Block diagrams, a story
+    or an exported presentation. Flowcharts and statecharts are refused. Several files at
+    once open as drawings (below).
 - **Drawing.** The diagram is laid out by the Block diagram Worker (`LayoutService`). The
   player shows the resulting SVG, the same text Studio *Export › SVG* writes for the whole
   diagram, unchanged.
@@ -450,7 +453,7 @@ has no Story mode and no story code; it imports only `src/story/handoff.js`.
   sources and fingerprints are the runtime's ([Story runtime contract](story-runtime.md),
   `schema/story.schema.json`, `src/lib/story/`). `src/story/model.js` only re-exports
   them, so the GUI keeps no copy of the checks. Field errors show the runtime's path. The
-  Agent Kit's `story-edit.mjs` edits, checks and exports the same files without a GUI; its
+  CLI's `story-edit.mjs` edits, checks and exports the same files without a GUI; its
   exported page is the Story editor's page byte for byte and opens here for editing.
 - **Authoring.** The left pane lists chapters and steps. The right pane edits the selected
   step or chapter:
@@ -482,6 +485,50 @@ has no Story mode and no story code; it imports only `src/story/handoff.js`.
     waveform are story problems. They are marked in the step editor and skipped by the
     player; an invalid window plays the whole capture.
   - Old `chapter.wave` / `step.wave` data is dropped by the runtime and never drawn.
+  - **Waveform views** ([runtime
+    contract](story-runtime.md#waveform-view-and-window-references)). When the chapter's
+    waveform has views, the chapter pane's *Shown as* picks the timeline or a view
+    (`chapter.waveformViewId`). The step focus then has a *Window* picker
+    (`step.waveform.windowId`, *Every window* when unset); From and To default to the
+    window's range.
+    - The strip is the runtime's stacked SVG. With a window, the other panels get
+      `pv-wf-dim`. The band and cursor are drawn in each panel the step's ticks reach, from
+      that panel's `tickToX`, lane y and range. The cursor shows only in the panel holding
+      the current tick. The strip scrolls to the first panel the step reaches.
+    - An unknown view or window is a story problem (`waveformView`, `waveformWindow`). It is
+      marked on the chapter row and in the panes, and the timeline or every window plays.
+      Removing the chapter waveform drops its view selection too. Sources keep both IDs and
+      never the geometry.
+- **Drawings: one Block diagram per chapter** ([runtime
+  contract](story-runtime.md#one-blockchart-per-chapter)). A story may list drawings
+  (`diagrams: [{ id, name, sha256? }]`); each chapter shows one (`chapter.diagram`, omitted =
+  the first). Ids are local to the story, so drawings may share a name and block ids, as
+  when comparing architectures.
+  - Getting drawings: open or drop several Block diagrams together, or open one while a
+    story is open and choose *Add drawing* (*Start over* opens only the new one). *File ›
+    Add a drawing for chapters…*, the story menu and the chapter pane do the same. A story
+    with one diagram first lists it as its first drawing, so its chapters keep showing it.
+    New ids come from the file name. This is one undoable story change.
+  - A story with drawings brings them along. Open diagrams and files opened with the story
+    are matched to its drawings by fingerprint (`sha256`), then by id or file name, then
+    by a name only one of them has. Unmatched drawings are *missing*.
+  - The left pane's *Drawings* list shows each drawing's id, name and chapters. A missing
+    one has *Open JSON…*. The ⋯ menu opens a newer JSON or removes a drawing no chapter
+    shows. Chapter rows show their drawing id.
+  - The chapter pane's *Drawing* picker sets `chapter.diagram`. A new chapter shows the
+    selected chapter's drawing.
+  - The player swaps drawings when the chapter changes (`presentationData({ svgs, story })`
+    gives `diagrams[id] = { svg, view }` and each chapter its `diagram`); a selected
+    chapter row shows its drawing whole. Hops, notes and waveform port wires use the
+    chapter's drawing. Each drawing has its own `LayoutService`; the editor's drawings are
+    the runtime SVG, unchanged.
+  - Problems come from `storyProblems(story, { diagrams })` and name the drawing. A
+    missing drawing or an unlisted selection marks its chapter and shows a placeholder
+    sheet; a drawing still laying out is not a problem. Export and preview need every
+    listed drawing open and laid out and every chapter on a listed drawing.
+  - The exported page holds every listed drawing (`{ diagrams, story }` sources) and
+    reopens here with all of them. *Save story JSON* adds each open drawing's `sha256`.
+    Without `diagrams`, everything works as for one diagram.
 - **References by endpoint.** A hop names wires as `Module.port -> Module.port` (a terminal
   end is `@terminal:ID`), the same pairs the SVG exposes, never by layout ids. Reordering
   connections therefore keeps the story. References the diagram does not have are kept:
@@ -490,9 +537,10 @@ has no Story mode and no story code; it imports only `src/story/handoff.js`.
   - Undo/Redo (buttons, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y) apply to the story. Opening a
     story is one undoable change.
   - The open diagram is kept in this browser (`blockflow.story.session`), so a reload
-    continues.
-  - Stories are kept per diagram name (`blockflow.story.stories`). Stories from the
-    former Studio Story mode (`blockflow.studio.stories`) are still read.
+    continues. A story with drawings is kept there with all of them, since drawings may
+    share a diagram name.
+  - Stories for one diagram are kept per diagram name (`blockflow.story.stories`). Stories
+    from the former Studio Story mode (`blockflow.studio.stories`) are still read.
   - Ctrl+S saves the story JSON.
   - The theme follows the Studio's preference.
 - **Playback keys** (outside text fields): ← → steps, R replays, P plays all, A toggles the
@@ -520,7 +568,8 @@ has no Story mode and no story code; it imports only `src/story/handoff.js`.
   `file://`. A reloaded tab does not ask again; it restores its own session.
 - **Tests** use the Story editor's own Block diagram and story,
   `tests/fixtures/story/signal-path.json` and `signal-path.story.json`. They contain
-  terminals at both ends, a group and a start Net that fans out over a shared trunk.
+  terminals at both ends, a group and a start Net that fans out over a shared trunk. The
+  drawings test adds a second drawing with the same name and one extra block.
   Coverage: `tests/lib/story-model.test.js` (runtime), `tests/story/editor.test.js`
   (import point, hand-off) and `e2e/story.spec.js`.
 
@@ -556,14 +605,50 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
     rails) depends on the zoom and labels beside arcs rewrap. It shrinks with a 2% margin
     until the sheet fits, down to 0.01 px/tick (the runtime accepts any positive scale).
   - Once the sheet scrolls under the scroller's left or top edge, copies of the runtime's
-    signal names, time axis and timescale stay pinned there (sticky, nothing redrawn). A
-    pinned name selects its signal. The pinned axis covers the lanes under it, so a click there
-    clears the selection, like the axis at rest. At rest the pins are hidden and the sheet is
+    signal names, time axis with its annotation row, and timescale stay pinned there (sticky,
+    nothing redrawn; marker boundary lines are cut at the row's bottom). A pinned name selects
+    its signal and a pinned bar, flag or caption its marker. Elsewhere the pinned axis covers
+    the lanes under it, so a click there clears the selection, like the axis at rest. At rest the pins are hidden and the sheet is
     the runtime SVG alone.
+- **Views (stacked windows)** ([runtime
+  contract](waveform-runtime.md#named-views-and-stacked-windows)). A waveform may hold named
+  views in the same file (`views`). Each view is an ordered list of windows: a tick range
+  with optional `hide` signal IDs. Views never change the data.
+  - **Showing a view:** the canvas head's view picker shows *Timeline* (the single
+    timeline, unchanged) or a view. The choice is kept with the page's session, never in
+    the file. Selecting a view or window in the list shows its view.
+  - **Drawing:** in a view the runtime stacks one panel per window (`layoutWaveform` with
+    `view` and `width`). The width is the scroller's (re-laid out on resize). Every window's
+    plot spans that width minus `labelWidth`; marker captions wrap within the panel and never
+    squeeze it. The stage paints that layout unchanged (`renderWaveformLayoutSvg`).
+    Zoom, Fit and the pinned names/axis are off: every panel has its own axis.
+  - **Hits and drags** use the panel under the pointer, through a timeline-shaped geometry
+    built from the panel's lanes and edges (page coordinates) and its `tickToX`. DOM
+    lookups for links, labels and markers are scoped to that panel's
+    `data-role="waveform-panel"` group, since one data identity is drawn in every window
+    that shows it. A drag stays in the window it started in. A panel's title row (or an
+    invalid window's placeholder) selects the window. Selections are marked in every panel
+    that shows them, within its range.
+  - **Editing:** the list's *Views* section lists views and their windows, with *Add view*.
+    - The view inspector has *Show this view*, ID, label, description, its windows and
+      *Add window* (over the selected range, else the whole capture). Its menu moves or
+      deletes the view.
+    - The window inspector has From/To, ID, label (the panel title), description, the number
+      of links drawn there, and a *Lanes* checklist (`hideSignal` / `showSignal`). Hidden IDs
+      that name no signal can be cleared. Its menu moves or deletes the window; the last
+      window cannot be deleted.
+    - A signal's inspector has *Shown in windows*. A new signal shows in every window, and the
+      toast says so.
+    - Renaming a signal ID (`renameSignal`) or deleting a signal (`removeSignal`) keeps the
+      hide lists consistent.
+    - Invalid ranges and unknown hidden IDs are kept as problems and drawn as the runtime's
+      placeholder. Everything is one undoable change.
+  - **Export:** SVG/PNG of a view use the runtime's page width (1200).
 - **Hits** use the runtime layout geometry (`layoutWaveform`; lane y values are not evenly
   spaced, because gutters grow with link tracks), checked in this order:
   1. a link's label or delay dimension (`data-role="link-label"` / `"delay-dimension"`, boxes
-     padded 4 px);
+     padded 4 px). Labels sit close to curves, so inside that pad another link's path or
+     arrow right under the pointer wins; the label's own text is drawn on top and keeps it;
   2. a transition within 6 px on the lane under the pointer. Linked transitions stay
      draggable where link paths start and arrows end. Where an arc crosses a lane, the link
      stroke right under the pointer wins over a nearby transition that is not one of the
@@ -571,9 +656,12 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
   3. a link path or arrow stroke (within 3 px; the stroke itself, so curves need no extra
      geometry; the white `link-halo` under it takes no pointer). An arrow tips at its target
      transition, so a click there selects that transition;
-  4. a marker's label or cursor line (a span's shaded band never takes the click). The
-     runtime stacks labels of markers at the same or nearby ticks in rows under the
-     lanes (`data-role="marker-label"`); the sheet grows with them, so each stays clickable;
+  4. a marker's item on the annotation row under the axis: a span's bar, a point's flag or a
+     caption (the runtime's `barBox` / `flagBox` / `captionBox`, padded 2 px; in a view, the
+     window's own `markerAnnotations`), or its cursor line where no lane is under it. The
+     runtime packs overlapping items into further rows (`annotationRow.rowCount`). Captions
+     are one line, cut with "…"; the full label and description are the marker's `<title>`.
+     Spans no longer tint the lanes: thin boundary lines mark their ends;
   5. the lane label (selects the signal);
   6. the lane.
 
@@ -585,17 +673,21 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
   - **Auto:** a link between neighbouring lanes is one S-curve in their gutter. Its arrow
     meets the target transition horizontally, so it never lies on transition strokes or grid
     lines. A link across lanes (or within one lane) is a side arc (`route="arc"`) through the
-    lanes in between: it bows out beside the transitions, by more for longer spans, and
-    links sharing a tick get distinct offsets. A white halo separates it where it crosses a
-    trace. The rail is used only when neither side has room.
+    lanes in between: three joined cubics, a horizontal turn at each end and a straight
+    middle that clears the transitions and grid lines it passes by at least 2 px, so it
+    crosses traces but never runs along one. Links sharing a tick get distinct offsets. A
+    white halo separates it where it crosses a trace. The rail is used only when neither
+    side has room.
   - **Local:** the same routing as Auto.
   - **Rail:** the orthogonal exterior drawing for every link.
 
   Links are drawn in the accent `#c2410c` (1.6 px; label text in the same colour) above
   marker spans. Delay dimensions are thinner and lighter. The runtime places each curve's
   label beside its own curve: centred on it, or just right or left of it. An arc's label sits
-  in the gutter nearest the middle of its span; on sheets with arcs, long labels wrap onto
-  several lines instead of moving away. It packs labels and dimensions whose boxes do not
+  in the gutter nearest the middle of its span; on sheets with arcs, labels wrap at a fixed
+  144 px, so the line count and the sheet height stay the same at every zoom (Fit included),
+  and annotation rows are reserved in author order. Several labelled links converging on one
+  target bow apart to leave a text column for their labels. It packs labels and dimensions whose boxes do not
   overlap into one row; in APB, three labels share one row between PENABLE and PREADY.
 
   The choice is a view preference of this browser (`blockflow.wave.view`), never stored in
@@ -629,7 +721,9 @@ named transitions still refuse an edit; the runtime's message shows in a toast o
   - Signal: id, width, label, description, scope, Block port, color. Bit lanes on a grid add
     *Generate from bits*, which is `encodeBits` (DShot: high 6 for a 1 and 3 for a 0, of 8).
   - Transition: time, name, its links.
-  - Link and marker: their fields.
+  - Link and marker: their fields. A marker's label is drawn on the annotation row (one
+    line); its Description (`setMarkerDescription`, empty removes) is only its tooltip and the
+    list row's hint.
   - Descriptions (`setSignalDescription`, `setLinkDescription`; empty removes): keep the label
     short and put the explanation here. A signal description is the runtime's muted second
     line under the name. A link description is not drawn: it is the link's `<title>` tooltip

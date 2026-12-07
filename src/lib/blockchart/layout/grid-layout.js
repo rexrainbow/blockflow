@@ -6,6 +6,7 @@ import { routingSpacing } from './routing-spacing.js';
 import { planGridChannels } from './grid-channels.js';
 import { resolveLayoutSpacing } from '../layout-spacing.js';
 import { containerExitMargins } from './container-spacing.js';
+import { placePartialGrid } from './partial-grid-placement.js';
 
 /** Arrange existing node envelopes; callers must reroute connections afterwards. */
 export async function arrangeGrids(result, model, elk, { rootOnly = false } = {}) {
@@ -75,7 +76,7 @@ export async function arrangeGrids(result, model, elk, { rootOnly = false } = {}
                 ]
               : [];
           });
-        const layout = await elk.layout({
+        const layout = await placePartialGrid(elk, {
           id: '@partial-grid',
           layoutOptions: {
             'elk.algorithm': 'layered',

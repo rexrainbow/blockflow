@@ -1,0 +1,138 @@
+{
+  "format": "blockflow-waveform",
+  "version": 1,
+  "title": "Request and reply stages",
+  "timescale": "clk",
+  "length": 120,
+  "signals": [
+    {
+      "id": "request",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [10, 1, "request_start"],
+        [20, 0, "request_end"]
+      ]
+    },
+    {
+      "id": "tx",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [12, 1, "tx_start"],
+        [30, 0, "tx_end"],
+        [40, "z", "release"]
+      ]
+    },
+    {
+      "id": "guard",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [40, 1, "guard_start"],
+        [50, 0, "guard_end"]
+      ]
+    },
+    {
+      "id": "rx",
+      "width": 1,
+      "changes": [
+        [0, 0],
+        [52, 1, "sample"],
+        [60, 0],
+        [68, 1],
+        [76, 0]
+      ]
+    },
+    {
+      "id": "reply",
+      "width": 8,
+      "changes": [
+        [0, "idle"],
+        [52, "0x3c", "reply_start"],
+        [90, "idle"]
+      ]
+    }
+  ],
+  "links": [
+    {
+      "from": "request_start",
+      "to": "tx_start",
+      "label": "Begin transfer",
+      "delay": 2
+    },
+    {
+      "from": "tx_end",
+      "to": "guard_start",
+      "label": "Release line",
+      "delay": 10
+    },
+    {
+      "from": "guard_start",
+      "to": "guard_end",
+      "label": "Guard interval",
+      "delay": 10
+    },
+    {
+      "from": "guard_end",
+      "to": "sample",
+      "label": "Receive enabled",
+      "delay": 2
+    },
+    {
+      "from": "sample",
+      "to": "reply_start",
+      "label": "Capture response",
+      "delay": 0
+    },
+    {
+      "from": "request_end",
+      "to": "reply_start",
+      "label": "Request context",
+      "delay": 32
+    }
+  ],
+  "markers": [
+    {
+      "id": "turnaround",
+      "from": 40,
+      "to": 50,
+      "label": "Guard time"
+    },
+    {
+      "id": "receive",
+      "t": 52,
+      "label": "Response starts"
+    }
+  ],
+  "views": [
+    {
+      "id": "stages",
+      "label": "Transfer, turnaround and reply",
+      "windows": [
+        {
+          "id": "transmit",
+          "label": "Transmit request",
+          "from": 0,
+          "to": 45,
+          "hide": ["rx", "reply"]
+        },
+        {
+          "id": "turnaround",
+          "label": "Release and guard",
+          "description": "A closer view of the handover interval.",
+          "from": 35,
+          "to": 60,
+          "hide": ["request", "reply"]
+        },
+        {
+          "id": "receive",
+          "label": "Receive response",
+          "from": 50,
+          "to": 120,
+          "hide": ["request", "tx", "guard"]
+        }
+      ]
+    }
+  ]
+}

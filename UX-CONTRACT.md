@@ -51,7 +51,7 @@ Concat keeps its minimum input/one-output rule. Add bidirectional port creates i
 Flow or a physical side on ordinary blocks; Concat shows its Flow side as fixed text. Connections support Both directions (two inout receiving faces)
 and Affect placement, preserving all signal validation. Style has Start arrow and End arrow.
 Layout's Diagram caption edits the global multiline footer with normal blur/history behavior.
-Schema, scoped/collapsed layouts, SVG/PNG, DOM, offline and Agent Kit share these rules.
+Schema, scoped/collapsed layouts, SVG/PNG, DOM, offline and CLI share these rules.
 
 ## Rounded group styles
 
@@ -681,7 +681,7 @@ opacity and corner radius. Blank inherits; zero width/opacity disables the frame
 width/radius and out-of-range opacity retain drafts and use existing inline validation and
 focus recovery. OK commits with other Net label fields in one Undo step; Cancel discards.
 Frames are shared-source/receiver label presentation, never branch line styles. In SVG,
-PNG, Preview, DOM and Agent Kit output their ink stays inside the same label/hit bounds.
+PNG, Preview, DOM and CLI output their ink stays inside the same label/hit bounds.
 Hidden labels suppress fill, border and text together. Default transparent border preserves
 existing unframed diagrams. No new screen, menu, palette preset or interaction overlay.
 
@@ -705,7 +705,7 @@ Per-object Style fields show inherited values and sources, keeping blank values 
 validation help correctly associated. Clear removes an override, never writes a fallback.
 Default visibility/arrows move out of Layout settings into Defaults, with one navigation
 shortcut in Layout settings. Edit defaults reveals the workspace in Split mode when invoked
-from Preview-only mode and focuses the Defaults tab. The document schema and agent kit
+from Preview-only mode and focuses the Defaults tab. The document schema and CLI
 share the same hierarchy.
 
 ## Story editor

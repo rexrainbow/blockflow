@@ -1,142 +1,21 @@
-import { parseWaveform, tick, fail, object } from './model.js';
 import { escapeXml as escape } from '../shared/svg.js';
-import { textSize } from '../shared/text.js';
-import { layoutLinks } from './link-layout.js';
+import { renderMarkerAnnotations } from './marker-render.js';
+import { layoutWaveform } from './layout.js';
+import { renderWaveformViewLayoutSvg } from './view-render.js';
 
-export function layoutWaveform(value, options = {}) {
-  object(
-    options,
-    ['from', 'to', 'pixelsPerTick', 'laneHeight', 'labelWidth', 'tickStep', 'idPrefix', 'linkRoute'],
-    'options',
-  );
-  if (
-    options.idPrefix !== undefined &&
-    (typeof options.idPrefix !== 'string' || !/^[A-Za-z_][\w.-]*$/.test(options.idPrefix))
-  )
-    fail('options.idPrefix', 'expected an identifier');
-  const linkRoute = options.linkRoute ?? 'auto';
-  if (!['auto', 'local', 'rail'].includes(linkRoute))
-    fail('options.linkRoute', 'expected auto, local or rail');
-  const document = parseWaveform(value),
-    from = tick(options.from ?? 0, 'options.from'),
-    to = tick(options.to ?? document.length, 'options.to');
-  if (from >= to || to > document.length) fail('options.to', 'expected from < to <= length');
-  const pixelsPerTick = options.pixelsPerTick ?? 24,
-    laneHeight = options.laneHeight ?? 56,
-    labelWidth = options.labelWidth ?? 160;
-  for (const [key, v] of Object.entries({ pixelsPerTick, laneHeight, labelWidth }))
-    if (!Number.isFinite(v) || v <= 0) fail(`options.${key}`, 'expected a positive finite number');
-  if (laneHeight < 40 || labelWidth < 40) fail('options', 'laneHeight and labelWidth must be at least 40');
-  const tickStep = tick(options.tickStep ?? 1, 'options.tickStep', 1);
-  const tickCount = Math.max(0, Math.floor(to / tickStep) - Math.ceil(from / tickStep) + 1);
-  const bitCount = document.grid
-    ? Math.max(
-        0,
-        Math.floor((to - document.grid.offset) / document.grid.ticksPerBit) -
-          Math.max(0, Math.ceil((from - document.grid.offset) / document.grid.ticksPerBit)) +
-          1,
-      )
-    : 0;
-  const gridCount = tickCount + bitCount;
-  if (
-    gridCount > 10000 ||
-    document.signals.length > 512 ||
-    (document.links?.length ?? 0) > 512 ||
-    (document.markers?.length ?? 0) > 2048
-  )
-    fail('render', 'display limit exceeded; use a shorter time window or larger tickStep');
-  const left = labelWidth,
-    top = 64,
-    right = left + (to - from) * pixelsPerTick;
-  const routing = layoutLinks(document, { from, to, left, right, top, laneHeight, pixelsPerTick, linkRoute });
-  const markerWidth = Math.max(
-    0,
-    ...(document.markers ?? []).map((m) => textSize((m.label ?? '').replace(/\s/g, ' ')).width),
-  );
-  const width = Math.max(
-      routing.linkRoutes.some((r) => r.route === 'arc')
-        ? Math.max(
-            right + 32,
-            ...(document.markers ?? [])
-              .filter((m) => m.label !== undefined && (m.t ?? m.to) >= from && (m.t ?? m.from) <= to)
-              .map(
-                (m) =>
-                  left +
-                  (Math.max(m.t ?? m.from, from) - from) * pixelsPerTick +
-                  textSize(m.label.replace(/\s/g, ' ')).width +
-                  19,
-              ),
-          )
-        : right + Math.max(32, markerWidth) + 16,
-      24 + textSize(document.title).width,
-      ...routing.linkRoutes.map((r) =>
-        r.label ? r.label.x + r.label.width + 16 : Math.max(...r.points.map((p) => p.x)) + 16,
-      ),
-    ),
-    baseHeight = routing.laneAreaBottom + routing.footerHeight + 32,
-    plotBottom = baseHeight - 16;
-  const x = (t) => left + (t - from) * pixelsPerTick;
-  const lanes = document.signals.map((s, i) => {
-    const y = routing.laneYs[i];
-    const segments = s.changes.flatMap((c, j) => {
-      const start = Math.max(from, c[0]),
-        end = Math.min(to, s.changes[j + 1]?.[0] ?? document.length);
-      return start < end ? [{ from: start, to: end, value: c[1], x1: x(start), x2: x(end) }] : [];
-    });
-    const edges = s.changes.flatMap((c, j) =>
-      j && c[0] >= from && c[0] <= to ? [{ t: c[0], id: c[2], x: x(c[0]) }] : [],
-    );
-    return { ...s, y, segments, edges };
-  });
-  if (lanes.reduce((count, lane) => count + lane.segments.length + lane.edges.length, 0) > 50000)
-    fail('render', 'visible change limit exceeded; use a smaller time window');
-  // Sort visible labels by position, preserving author order for equal starts.
-  // Each row stores its rightmost occupied pixel; neighbouring labels keep an 8px gap.
-  const rowEnds = [];
-  const markerLabels = (document.markers ?? [])
-    .filter((m) => m.label !== undefined && (m.t ?? m.to) >= from && (m.t ?? m.from) <= to)
-    .map((m) => ({
-      id: m.id,
-      x: x(Math.max(m.t ?? m.from, from)) + 3,
-      width: textSize(m.label.replace(/\s/g, ' ')).width,
-    }))
-    .sort((a, b) => a.x - b.x)
-    .map((label) => {
-      let row = routing.linkRoutes.some((r) => r.route === 'arc')
-        ? rowEnds.length
-        : rowEnds.findIndex((end) => end + 8 <= label.x);
-      if (row < 0) row = rowEnds.length;
-      rowEnds[row] = label.x + label.width;
-      return { ...label, row, y: baseHeight - 4 + row * 20 };
-    });
-  const height = baseHeight + Math.max(0, rowEnds.length - 1) * 20;
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width > 1e7 || height > 1e7)
-    fail('render', 'SVG dimensions exceed the display limit');
-  return {
-    document,
-    from,
-    to,
-    pixelsPerTick,
-    tickStep,
-    left,
-    top,
-    right,
-    width,
-    height,
-    laneHeight,
-    lanes,
-    lanesBottom: routing.laneAreaBottom,
-    plotBottom,
-    markerLabels,
-    linkRoutes: routing.linkRoutes,
-    gutters: routing.gutters,
-  };
-}
+export { layoutWaveform } from './layout.js';
 
 /** Draw deterministic, selectable SVG from synchronous value changes. */
 export function renderWaveformSvg(value, options = {}) {
-  const l = layoutWaveform(value, options),
-    prefix = escape(options.idPrefix ?? 'blockflow-waveform');
+  const layout = layoutWaveform(value, options);
+  return renderWaveformLayoutSvg(layout, options.idPrefix);
+}
+
+/** Paint geometry from layoutWaveform, including its resolved link routes and label positions. */
+export function renderWaveformLayoutSvg(l, idPrefix = 'blockflow-waveform') {
+  if (l.panels) return renderWaveformViewLayoutSvg(l, idPrefix, renderWaveformLayoutSvg);
+  const axisTop = l.axisTop ?? l.top;
+  const prefix = escape(idPrefix);
   const x = (t) => l.left + (t - l.from) * l.pixelsPerTick;
   const text = (value, x, y, attrs = '') =>
     `<text x="${x}" y="${y}" ${attrs}>${escape(String(value))}</text>`;
@@ -147,12 +26,22 @@ export function renderWaveformSvg(value, options = {}) {
     text(l.document.title, 12, 20, 'data-role="waveform-title"'),
     text(l.document.timescale, 12, 44),
   ];
-  for (let t = Math.ceil(l.from / l.tickStep) * l.tickStep; t <= l.to; t += l.tickStep) {
-    lines.push(
-      `<path data-role="tick-grid" data-t="${t}" d="M ${x(t)} ${l.top - 8} V ${l.plotBottom}" stroke="#e3e8ef"/>`,
-      text(t, x(t), l.top - 14, 'text-anchor="middle"'),
-    );
-  }
+  if (l.tickLabels)
+    for (const tick of l.tickLabels) {
+      lines.push(
+        `<path data-role="tick-grid" data-t="${tick.t}" d="M ${tick.x} ${axisTop - 8} V ${l.plotBottom}" stroke="#e3e8ef"/>`,
+        ...(tick.labelVisible === false
+          ? []
+          : [text(tick.t, tick.labelX, tick.labelY, 'data-role="tick-label" text-anchor="middle"')]),
+      );
+    }
+  else
+    for (let t = Math.ceil(l.from / l.tickStep) * l.tickStep; t <= l.to; t += l.tickStep) {
+      lines.push(
+        `<path data-role="tick-grid" data-t="${t}" d="M ${x(t)} ${axisTop - 8} V ${l.plotBottom}" stroke="#e3e8ef"/>`,
+        text(t, x(t), axisTop - 14, 'text-anchor="middle"'),
+      );
+    }
   if (l.document.grid) {
     const { ticksPerBit, offset } = l.document.grid;
     for (
@@ -167,6 +56,7 @@ export function renderWaveformSvg(value, options = {}) {
       );
     }
   }
+  lines.push(...renderMarkerAnnotations(l.markerAnnotations));
   l.lanes.forEach((s, si) => {
     const color = s.style?.color ?? '#2457a6';
     lines.push(
@@ -284,23 +174,6 @@ export function renderWaveformSvg(value, options = {}) {
     }
     linkLines.push('</g>');
   }
-  const markerLabels = new Map(l.markerLabels.map((label) => [label.id, label]));
-  for (const marker of l.document.markers ?? []) {
-    const start = marker.t ?? marker.from,
-      end = marker.t ?? marker.to;
-    if (end < l.from || start > l.to) continue;
-    lines.push(`<g data-marker="${escape(marker.id)}">`);
-    if (marker.t !== undefined)
-      lines.push(`<path d="M ${x(start)} 36 V ${l.plotBottom}" stroke="#be185d" stroke-dasharray="3 3"/>`);
-    else
-      lines.push(
-        `<rect x="${x(Math.max(start, l.from))}" y="${l.top - 4}" width="${x(Math.min(end, l.to)) - x(Math.max(start, l.from))}" height="${l.plotBottom - l.top + 4}" fill="#fef08a" fill-opacity="0.2"/>`,
-      );
-    const label = markerLabels.get(marker.id);
-    if (label) lines.push(text(marker.label, label.x, label.y, 'data-role="marker-label"'));
-    lines.push('</g>');
-  }
-  // Paint annotations above span shading to preserve their text contrast.
   lines.push(...linkLines);
   lines.push('</svg>');
   return lines.join('\n');

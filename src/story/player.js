@@ -63,18 +63,25 @@ export function createPlayer(root, options = {}) {
   let data = null, steps = [], svg = null, V = null, layers = null, idx = { modules: {}, wires: {} };
   let cur = 0, playing = false, fitAll = false, raf = 0, holdTimer = 0, camAnim = 0, timeline = null;
   let cam = null, stageRect = stage.getBoundingClientRect(), scaled = [];
+  // The drawing on the stage: '' for the single diagram (data.svg), else a Story diagram id.
+  let drawn = null;
   const color = (kind) => getComputedStyle(root).getPropertyValue('--pv-' + (PV_KINDS.includes(kind) ? kind : 'event')).trim();
   const speed = () => Number(speedSel.value) || 1;
 
   // ---------- data ----------
+  // Data with `diagrams` gives each chapter its own drawing (chapter.diagram); the stage swaps
+  // drawings when the shown chapter changes. Without it, `svg` and `view` serve every chapter.
+  const drawingOf = (ci) => (data?.diagrams ? (data.chapters[ci]?.diagram ?? '') : '');
   function setData(next, { index = cur, instant = true, keepCamera = false, hop = null } = {}) {
     clearTimeline();
     data = next;
     waveChapter = -1; // new data: the strip SVG is rebuilt
     steps = [];
     (data?.chapters ?? []).forEach((ch, ci) => (ch.steps ?? []).forEach((s, si) => steps.push({ ...s, ci, si, hops: s.hops ?? [], notes: s.notes ?? [] })));
+    const before = drawn;
     svg?.remove();
     svg = null;
+    drawn = null;
     if (!data?.svg) {
       placeholder.textContent = data?.message ?? 'Nothing to show yet.';
       placeholder.hidden = false;
@@ -82,26 +89,45 @@ export function createPlayer(root, options = {}) {
       return;
     }
     placeholder.hidden = true;
-    const holder = html('div');
-    holder.innerHTML = data.svg;
-    svg = holder.querySelector('svg');
-    svg.removeAttribute('width');
-    svg.removeAttribute('height');
-    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-    svg.classList.add('pv-svg');
-    stage.prepend(svg);
-    V = data.view;
-    idx = buildIndex();
-    const keep = keepCamera && cam;
-    if (!keep) cam = { ...V };
-    buildLayers();
-    setView(cam);
+    const at = steps.length ? steps[Math.max(0, Math.min(steps.length - 1, index))].ci : 0;
+    const keep = keepCamera && cam && drawingOf(at) === before;
+    mount(drawingOf(at), keep);
     buildProgress();
     if (steps.length) show(index, { instant, keepCamera: keep, hop });
     else {
       count.textContent = '0 / 0';
       drawWave(null);
     }
+  }
+  /** Puts a drawing on the stage, unless it is already there; returns whether it changed. */
+  function mount(id, keepCamera = false) {
+    if (svg && drawn === id) return false;
+    clearTimeline();
+    svg?.remove();
+    const source = id && data.diagrams?.[id] ? data.diagrams[id] : data;
+    const holder = html('div');
+    holder.innerHTML = source.svg;
+    svg = holder.querySelector('svg');
+    svg.removeAttribute('width');
+    svg.removeAttribute('height');
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+    svg.classList.add('pv-svg');
+    stage.prepend(svg);
+    V = source.view;
+    idx = buildIndex();
+    if (!keepCamera || !cam) cam = { ...V };
+    buildLayers();
+    setView(cam);
+    drawn = id;
+    return true;
+  }
+  /** Shows a chapter's drawing whole, with no step playing (an editor's empty chapter). */
+  function showChapter(ci) {
+    if (!data?.svg) return;
+    clearTimeline();
+    if (!mount(drawingOf(ci))) moveCamera({ ...V }, true);
+    layers.dim.classList.add('pv-off');
+    drawWave(null);
   }
 
   // ---------- SVG identity ----------
@@ -329,6 +355,8 @@ export function createPlayer(root, options = {}) {
     clearTimeline();
     cur = Math.max(0, Math.min(steps.length - 1, i));
     const s = steps[cur];
+    // Another chapter's drawing starts whole; the step's camera then moves in from there.
+    if (mount(drawingOf(s.ci))) keepCamera = false;
     updateControls();
     drawWave(s);
 
@@ -542,13 +570,21 @@ export function createPlayer(root, options = {}) {
   // ticks to x. The strip shows it whole; the step's focus dims every other signal, link and
   // marker; a band marks the step window and a cursor sweeps it while the step plays.
   // Old chapter.wave data is not drawn (the runtime drops it).
-  let waveHead = null, waveSpan = null, waveChapter = -1;
+  // A chapter that selects a waveform view (waveformViewId) gets stacked window panels instead
+  // of one timeline: each panel maps ticks to x itself (tickToX), so the band and the cursor are
+  // drawn in every panel the step's ticks reach, or only in the step's window (focus windowId).
+  let waveHeads = [], waveSpan = null, waveChapter = -1;
   const focusOf = (s) => {
     const view = data.chapters[s.ci]?.waveformView;
     if (!view) return null;
-    const bad = (data.problems ?? []).some((p) => p.ci === s.ci && p.si === s.si && p.type === 'window');
+    const bad = (data.problems ?? []).some((p) => p.ci === s.ci && p.si === s.si && (p.type === 'window' || p.type === 'waveformWindow'));
     const f = s.waveform ?? {};
-    return { view, from: bad ? view.from : (f.from ?? view.from), to: bad ? view.to : (f.to ?? view.to), signals: f.signals ?? [], links: f.links ?? [], markers: f.markers ?? [] };
+    const focus = { view, signals: f.signals ?? [], links: f.links ?? [], markers: f.markers ?? [] };
+    if (!view.panels) return { ...focus, from: bad ? view.from : (f.from ?? view.from), to: bad ? view.to : (f.to ?? view.to) };
+    const valid = view.panels.filter((p) => !p.invalid && p.tickToX);
+    const win = !bad && f.windowId ? valid.find((p) => p.id === f.windowId) : null;
+    const lo = win ? win.from : Math.min(...valid.map((p) => p.from)), hi = win ? win.to : Math.max(...valid.map((p) => p.to));
+    return { ...focus, panels: win ? [win] : valid, windowId: win?.id ?? null, from: bad ? lo : (f.from ?? lo), to: bad ? hi : (f.to ?? hi) };
   };
   /** Block wires at the ports of the step's focused waveform signals. */
   const focusPortWires = (s) => {
@@ -559,7 +595,7 @@ export function createPlayer(root, options = {}) {
   };
   function drawWave(s) {
     const f = s ? focusOf(s) : null;
-    waveHead = null;
+    waveHeads = [];
     if (!f) {
       wave.replaceChildren();
       wave.hidden = true;
@@ -584,19 +620,41 @@ export function createPlayer(root, options = {}) {
     on(sheet.querySelectorAll('[data-link]'), (n) => links.has(`${n.getAttribute('data-from-edge')} -> ${n.getAttribute('data-to-edge')}`));
     on(sheet.querySelectorAll('[data-marker]'), (n) => markers.has(n.getAttribute('data-marker')));
     sheet.classList.toggle('pv-wf-focus', Boolean(signals.size || links.size || markers.size));
-    const x = (t) => f.view.left + (t - f.view.from) * f.view.pixelsPerTick;
     const fx = el('g', { class: 'pv-wave-fx' }, sheet);
+    waveSpan = [f.from, f.to];
+    if (f.panels) {
+      // Stacked windows: other windows dim while a step focuses one; band and cursor per panel.
+      for (const g of sheet.querySelectorAll('[data-role="waveform-panel"]')) g.classList.toggle('pv-wf-dim', Boolean(f.windowId) && g.getAttribute('data-window') !== f.windowId);
+      for (const panel of f.panels) {
+        const a = Math.max(f.from, panel.from), b = Math.min(f.to, panel.to);
+        if (b < a) continue;
+        const m = panel.tickToX, x = (t) => m.xAtOrigin + (t - m.origin) * m.pixelsPerTick;
+        const ys = panel.lanes.map((l) => l.y);
+        const y0 = ys.length ? Math.min(...ys) - 32 : panel.bodyBox.y, y1 = ys.length ? Math.max(...ys) + 28 : panel.bodyBox.y + panel.bodyBox.height;
+        if (a > panel.from || b < panel.to) el('rect', { class: 'pv-wave-band', x: x(a), y: y0, width: Math.max(2, x(b) - x(a)), height: y1 - y0 }, fx);
+        waveHeads.push({ a, b, x, line: el('line', { class: 'pv-wave-head', x1: x(a), x2: x(a), y1: y0, y2: y1 }, fx) });
+      }
+      // The strip scrolls: bring the first panel the step reaches into view.
+      const first = f.panels.find((p) => Math.min(f.to, p.to) >= Math.max(f.from, p.from));
+      const vb = sheet.viewBox?.baseVal;
+      if (first && vb?.width) wave.scrollTop = first.box.y * (sheet.getBoundingClientRect().width / vb.width);
+      return;
+    }
+    const x = (t) => f.view.left + (t - f.view.from) * f.view.pixelsPerTick;
     // Band and cursor cover the lanes only; HTML exported before lanesBottom falls back to the sheet.
     const y0 = f.view.top - 4, y1 = f.view.lanesBottom ?? f.view.height - 4;
     if (f.from > f.view.from || f.to < f.view.to) el('rect', { class: 'pv-wave-band', x: x(f.from), y: y0, width: Math.max(2, x(f.to) - x(f.from)), height: y1 - y0 }, fx);
-    waveSpan = [x(f.from), x(f.to)];
-    waveHead = el('line', { class: 'pv-wave-head', x1: waveSpan[0], x2: waveSpan[0], y1: y0, y2: y1 }, fx);
+    waveHeads.push({ a: f.from, b: f.to, x, line: el('line', { class: 'pv-wave-head', x1: x(f.from), x2: x(f.from), y1: y0, y2: y1 }, fx) });
   }
+  // The cursor sweeps the step's ticks; with windows, it shows in the panel that holds the tick.
   function tickWave(p) {
-    if (!waveHead) return;
-    const xh = waveSpan[0] + (waveSpan[1] - waveSpan[0]) * p;
-    waveHead.setAttribute('x1', xh);
-    waveHead.setAttribute('x2', xh);
+    if (!waveHeads.length) return;
+    const t = waveSpan[0] + (waveSpan[1] - waveSpan[0]) * p;
+    for (const h of waveHeads) {
+      const inside = t >= h.a && t <= h.b;
+      h.line.style.visibility = inside ? '' : 'hidden';
+      if (inside) h.line.setAttribute('x1', h.x(t)), h.line.setAttribute('x2', h.x(t));
+    }
   }
 
   const resizer = new ResizeObserver(() => {
@@ -619,6 +677,7 @@ export function createPlayer(root, options = {}) {
       return playing;
     },
     show,
+    showChapter,
     setData,
     setPlaying,
     key,

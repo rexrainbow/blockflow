@@ -201,6 +201,9 @@
               },
               "label": {
                 "type": "string"
+              },
+              "description": {
+                "type": "string"
               }
             },
             "required": ["id", "t"],
@@ -225,6 +228,9 @@
               },
               "label": {
                 "type": "string"
+              },
+              "description": {
+                "type": "string"
               }
             },
             "required": ["id", "from", "to"],
@@ -232,6 +238,66 @@
           }
         ]
       }
+    },
+    "views": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z_][\\w.-]*$"
+          },
+          "label": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "windows": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z_][\\w.-]*$"
+                },
+                "from": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "to": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "hide": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][\\w.-]*$"
+                  },
+                  "uniqueItems": true
+                }
+              },
+              "required": ["id", "from", "to"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["id", "windows"],
+        "additionalProperties": false
+      },
+      "description": "Ordered named view windows. IDs unique per view list and per window list. Ranges and hide references are soft-checked. Windows may overlap; each eligible panel draws the Link."
     }
   },
   "required": ["format", "version", "timescale", "length", "signals"],

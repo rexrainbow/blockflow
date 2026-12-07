@@ -40,6 +40,10 @@ const KIND_LABEL = { event: 'Trigger', level: 'Waveform', data: 'Data', control:
 const KIND_COLOR = { event: '#2563eb', level: '#059669', data: '#7c3aed', control: '#dc2626' }; // as player.css
 const safeName = (name) => (name || 'diagram').replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '') || 'diagram';
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const escapeXml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+/** A sheet with a message, shown in the player where a chapter's drawing is not available. */
+const placeholderSvg = (message) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400"><rect width="640" height="400" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="6 4"/><text x="320" y="200" text-anchor="middle" font-family="system-ui, sans-serif" font-size="14" fill="#64748b">${escapeXml(message.length > 90 ? message.slice(0, 89) + '…' : message)}</text></svg>`;
 
 /**
  * The Story editor (story.html): authors a stepped presentation of signal flow over a Block
@@ -53,18 +57,14 @@ export class StoryEditor {
   constructor(root) {
     this.root = root;
     this.cleanups = [];
-    this.diagram = null;
-    this.diagramName = '';
-    this.layout = null;
-    this.layoutError = null;
-    this.layoutPending = false;
+    /** Open Block diagrams by id: { id, doc, file, service, svg, error, pending }, in open order. */
+    this.drawings = new Map();
     this.story = emptyStory();
     this.sel = { ci: 0, si: 0 };
     this.hop = 0;
     this.past = [];
     this.future = [];
     this.problems = [];
-    this.layoutService = new LayoutService((result) => this.onLayout(result));
     this.build();
     this.applyTheme();
     this.bindKeys();
@@ -75,7 +75,7 @@ export class StoryEditor {
 
   dispose() {
     this.stopWave?.();
-    this.layoutService.dispose();
+    for (const d of this.drawings.values()) d.service.dispose();
     this.player?.destroy();
     closeMenu();
     for (const undo of this.cleanups.splice(0)) undo();
@@ -126,9 +126,21 @@ export class StoryEditor {
     this.fileInput = h('input', {
       type: 'file',
       accept: '.json,application/json,.html,.htm,text/html',
+      multiple: true,
       hidden: true,
       onchange: (e) => {
-        this.openFile(e.target.files[0]);
+        this.openFiles([...e.target.files]);
+        e.target.value = '';
+      },
+    });
+    // Block diagram JSONs added as drawings (or opened for one drawing, this.drawingTarget).
+    this.drawingInput = h('input', {
+      type: 'file',
+      accept: '.json,application/json',
+      multiple: true,
+      hidden: true,
+      onchange: (e) => {
+        this.openDrawingFiles([...e.target.files], this.drawingTarget);
         e.target.value = '';
       },
     });
@@ -142,7 +154,7 @@ export class StoryEditor {
         e.target.value = '';
       },
     });
-    this.el = h('div', { class: 'studio story-app', 'data-kind': 'story' }, topbar, h('div', { class: 'workspace' }, this.listEl, center, this.editEl, this.scrim), this.fileInput, this.waveInput);
+    this.el = h('div', { class: 'studio story-app', 'data-kind': 'story' }, topbar, h('div', { class: 'workspace' }, this.listEl, center, this.editEl, this.scrim), this.fileInput, this.waveInput, this.drawingInput);
     this.root.replaceChildren(this.el);
     const narrow = matchMedia('(max-width: 1000px)');
     const sync = () => this.el.classList.toggle('narrow', narrow.matches);
@@ -201,8 +213,9 @@ export class StoryEditor {
       anchor,
       [
         { label: 'Open…', icon: 'file', shortcut: modKey + '+O', action: () => this.fileInput.click() },
-        { label: 'Save story JSON', icon: 'download', shortcut: modKey + '+S', disabled: !this.diagram, action: () => this.saveStory() },
-        { label: 'New story', icon: 'file', disabled: !this.diagram, action: () => this.newStory() },
+        { label: 'Save story JSON', icon: 'download', shortcut: modKey + '+S', disabled: !this.isOpen, action: () => this.saveStory() },
+        { label: 'New story', icon: 'file', disabled: !this.isOpen, action: () => this.newStory() },
+        { label: 'Add a drawing for chapters…', icon: 'plus', disabled: !this.isOpen, action: () => this.pickDrawing(null) },
         '-',
         { label: 'Open the Studio', icon: 'enter', action: () => window.open(pageUrl(STUDIO_PAGE), '_blank') },
       ],
@@ -214,7 +227,7 @@ export class StoryEditor {
     showMenu(
       anchor,
       [
-        { heading: 'Presentation of the whole diagram' },
+        { heading: this.multi ? 'Presentation of every drawing' : 'Presentation of the whole diagram' },
         { label: 'Presentation HTML', icon: 'download', action: () => this.exportHtml() },
         { label: 'Preview in a new tab', icon: 'enter', action: () => this.preview() },
         '-',
@@ -235,7 +248,7 @@ export class StoryEditor {
       if (document.querySelector('.modal-backdrop, .menu')) return;
       if (mod && key === 'z') return e.preventDefault(), e.shiftKey ? this.redo() : this.undo();
       if (mod && key === 'y') return e.preventDefault(), this.redo();
-      if (this.diagram && this.player.key(e)) e.preventDefault();
+      if (this.isOpen && this.player.key(e)) e.preventDefault();
     });
   }
 
@@ -248,12 +261,93 @@ export class StoryEditor {
     this.listen(this.el, 'drop', (e) => {
       e.preventDefault();
       this.el.classList.remove('file-over');
-      this.openFile(e.dataTransfer.files[0]);
+      this.openFiles([...e.dataTransfer.files]);
     });
   }
 
-  /* ---------------- diagram ---------------- */
-  /** A hand-off from the Studio wins; otherwise the last diagram of this page; otherwise the start screen. */
+  /* ---------------- diagrams ---------------- */
+  // A story shows one Block diagram, or declares several drawings (story.diagrams) and each
+  // chapter selects one (chapter.diagram; omitted = the first). The editor keeps every open
+  // diagram in this.drawings, laid out by its own LayoutService. Without story.diagrams the
+  // first drawing is the story's diagram.
+  get multi() {
+    return Boolean(this.story.diagrams);
+  }
+  get isOpen() {
+    return this.drawings.size > 0 || this.multi;
+  }
+  /** The drawing ids the story uses: its declared list, or the one open diagram. */
+  drawingIds() {
+    if (this.multi) return this.story.diagrams.map((d) => d.id);
+    const first = this.drawings.keys().next();
+    return first.done ? [] : [first.value];
+  }
+  /** The drawing id a chapter shows (it may name a drawing the story does not declare). */
+  drawingOf(ci = this.sel.ci) {
+    if (!this.multi) return this.drawingIds()[0];
+    return this.story.chapters[ci]?.diagram ?? this.story.diagrams[0].id;
+  }
+  /** The selected chapter's open drawing, if any. */
+  current() {
+    return this.drawings.get(this.drawingOf()) ?? null;
+  }
+  get diagram() {
+    return this.current()?.doc ?? null;
+  }
+  get diagramName() {
+    return this.multi ? this.story.title : this.diagram?.diagram?.name || 'diagram';
+  }
+  get layout() {
+    const d = this.current();
+    return d?.svg ? { svg: d.svg } : null;
+  }
+  get layoutError() {
+    const d = this.current();
+    return d?.error ? { message: d.error } : null;
+  }
+  get layoutPending() {
+    return this.drawingIds().some((id) => this.drawings.get(id)?.pending);
+  }
+  /** A drawing's name for lists: its id, then the diagram's own name. */
+  drawingLabel(id) {
+    const name = this.story.diagrams?.find((d) => d.id === id)?.name ?? this.drawings.get(id)?.doc.diagram?.name;
+    return name ? `${id} · ${name}` : id;
+  }
+
+  /** A new id from the file name (else the diagram's name), unique in the editor and story. */
+  newDrawingId(doc, file) {
+    const base =
+      (file ?? '')
+        .replace(/\.[^.]*$/, '')
+        .replace(/[^\w-]+/g, '-')
+        .replace(/^-+|-+$/g, '') ||
+      safeName(doc.diagram?.name).toLowerCase() ||
+      'diagram';
+    const taken = new Set([...this.drawings.keys(), ...(this.story.diagrams ?? []).map((d) => d.id)]);
+    let id = base;
+    for (let n = 2; taken.has(id); n++) id = `${base}-${n}`;
+    return id;
+  }
+  /** Checks a Block diagram; throws with the reason the Story editor cannot present it. */
+  checkDiagram(doc) {
+    validateDocument(doc);
+    if (!doc.modules.length) throw new Error('the diagram has no blocks to present.');
+  }
+  /** Opens (or replaces) one drawing and starts its layout. */
+  setDrawing(id, doc, file) {
+    this.drawings.get(id)?.service.dispose();
+    const d = { id, doc: structuredClone(doc), file, svg: null, error: null, pending: true };
+    d.service = new LayoutService((result) => this.onLayout(d, result));
+    this.drawings.set(id, d);
+    d.service.request(d.doc, { rootGroupId: null });
+    return d;
+  }
+  clearDrawings() {
+    for (const d of this.drawings.values()) d.service.dispose();
+    this.drawings.clear();
+  }
+
+  /** A hand-off from the Studio wins; otherwise the last diagram(s) of this page; otherwise the start screen. */
   async start() {
     this.waiting = Boolean(window.opener);
     this.render();
@@ -266,50 +360,176 @@ export class StoryEditor {
       return;
     }
     const session = storage(SESSION_KEY, null);
-    if (session?.diagram) this.tryOpen(() => this.openDiagram(session.diagram, { message: null }));
+    if (session?.drawings && session.story)
+      this.tryOpen(() => this.openDrawings(session.drawings, parseStory(session.story), { message: null }));
+    else if (session?.diagram) this.tryOpen(() => this.openDiagram(session.diagram, { message: null }));
     this.render();
   }
 
   tryOpen(run, name) {
-    try {
-      return run();
-    } catch (error) {
+    const fail = (error) => {
       this.notify(`${name ? `Could not open ${name}: ` : ''}${error.message}`, 'error');
       this.render();
+    };
+    try {
+      const result = run();
+      return result instanceof Promise ? result.catch(fail) : result;
+    } catch (error) {
+      fail(error);
     }
   }
 
-  /** Any supported file: a Block diagram, a story JSON or an exported presentation HTML. */
-  async openFile(file) {
-    if (!file) return;
-    const text = await file.text();
+  /**
+   * Opened or dropped files: Block diagrams, a story JSON or an exported presentation HTML.
+   * Several Block diagrams become drawings of one story; with a story among them, they are its
+   * drawings.
+   */
+  async openFiles(files) {
+    files = files.filter(Boolean);
+    if (!files.length) return;
+    const read = [];
+    for (const file of files) {
+      const text = await file.text();
+      const kind = this.tryOpen(() => this.fileKind(file.name, text), file.name);
+      if (kind) read.push({ ...kind, file: file.name });
+    }
+    const html = read.find((r) => r.html);
+    if (html) return this.tryOpen(() => this.openSources(readPresentationSources(html.html), html.file), html.file);
+    const stories = read.filter((r) => r.story);
+    const diagrams = read.filter((r) => r.doc);
+    if (stories.length > 1) this.notify(`Opened ${stories[0].file} only: open one story at a time.`, 'error');
+    const story = stories[0];
+    if (story) {
+      const parsed = this.tryOpen(() => parseStory(story.story), story.file);
+      if (!parsed) return;
+      if (parsed.diagrams) return this.tryOpen(() => this.openMultiStory(parsed, story.file, diagrams), story.file);
+      if (diagrams[0]) this.tryOpen(() => this.openDiagram(diagrams[0].doc, { message: null }), diagrams[0].file);
+      return this.tryOpen(() => this.openStory(parsed, story.file), story.file);
+    }
+    if (!diagrams.length) return;
+    if (!this.isOpen && diagrams.length === 1)
+      return this.tryOpen(() => this.openDiagram(diagrams[0].doc, { file: diagrams[0].file, message: `Opened ${diagrams[0].file}.` }), diagrams[0].file);
+    if (!this.isOpen) {
+      const [first, ...rest] = diagrams;
+      this.tryOpen(() => this.openDiagram(first.doc, { file: first.file, message: null }), first.file);
+      return this.tryOpen(() => this.addDrawings(rest), 'the diagrams');
+    }
+    this.askAddOrReplace(diagrams);
+  }
+
+  /** What a file is: { doc } for a Block diagram, { story } or { html }; throws otherwise. */
+  fileKind(name, text) {
+    if (/\.html?$/i.test(name) || /^\s*<(!doctype|html)/i.test(text)) return { html: text };
+    let value;
+    try {
+      value = JSON.parse(text.replace(/^﻿/, ''));
+    } catch (error) {
+      throw new Error(`not valid JSON (${error.message}).`);
+    }
+    if (isStoryFile(value)) return { story: value };
+    if (value && typeof value === 'object' && Array.isArray(value.modules)) return { doc: value };
+    if (value && typeof value === 'object' && (Array.isArray(value.nodes) || Array.isArray(value.states)))
+      throw new Error('the Story editor presents Block diagrams. Flowcharts and statecharts open in the Studio.');
+    throw new Error('expected a Block diagram, a story JSON or an exported presentation HTML.');
+  }
+
+  /** A Block diagram opened while a story is open: another drawing for chapters, or a fresh start. */
+  askAddOrReplace(diagrams) {
+    const names = diagrams.map((d) => d.file).join(', ');
+    modal({
+      title: diagrams.length > 1 ? 'Add these diagrams to the story?' : 'Add this diagram to the story?',
+      body: h(
+        'div',
+        h('p', `${names}: add ${diagrams.length > 1 ? 'them as drawings' : 'it as a drawing'} that chapters can show, for example one chapter per architecture. The story and its chapters stay.`),
+        h('p', 'Or start over with only this diagram and the story kept in this browser for its name.'),
+      ),
+      actions: [
+        { label: 'Cancel' },
+        { label: 'Start over', run: () => (this.tryOpen(() => this.openDiagram(diagrams[0].doc, { file: diagrams[0].file, message: `Opened ${diagrams[0].file}.` }), diagrams[0].file), true) },
+        { label: diagrams.length > 1 ? 'Add drawings' : 'Add drawing', variant: 'primary', run: () => (this.tryOpen(() => this.addDrawings(diagrams), names), true) },
+      ],
+    });
+  }
+
+  /** Opens the file picker for drawings: to add (id null) or to open the JSON of drawing `id`. */
+  pickDrawing(id) {
+    this.drawingTarget = id;
+    this.drawingInput.multiple = id == null;
+    this.drawingInput.click();
+  }
+
+  async openDrawingFiles(files, id) {
+    const diagrams = [];
+    for (const file of files.filter(Boolean)) {
+      const text = await file.text();
+      const read = this.tryOpen(() => {
+        const k = this.fileKind(file.name, text);
+        if (!k.doc) throw new Error('expected a Block diagram JSON.');
+        this.checkDiagram(k.doc);
+        return k;
+      }, file.name);
+      if (read) diagrams.push({ doc: read.doc, file: file.name });
+    }
+    if (!diagrams.length) return;
+    if (id == null) return this.tryOpen(() => this.addDrawings(diagrams), 'the diagrams');
+    this.replaceDrawing(id, diagrams[0]);
+  }
+
+  /**
+   * Adds Block diagrams as drawings of the story. A story with one diagram first declares it
+   * as its first drawing, so its chapters keep showing it. One undoable story change.
+   */
+  addDrawings(diagrams) {
+    if (!diagrams.length) return;
+    for (const d of diagrams) this.checkDiagram(d.doc);
+    const firstId = this.drawingIds()[0];
+    const added = diagrams.map((d) => {
+      const id = this.newDrawingId(d.doc, d.file);
+      this.setDrawing(id, d.doc, d.file);
+      return { id, name: d.doc.diagram?.name || id };
+    });
+    this.commit(
+      (st) => {
+        if (!st.diagrams) {
+          const first = this.drawings.get(firstId);
+          st.diagrams = [{ id: firstId, name: first.doc.diagram?.name || firstId }];
+          delete st.diagram;
+        }
+        st.diagrams.push(...added);
+      },
+      { keepCamera: false },
+    );
+    this.notify(`Added ${added.map((a) => a.id).join(', ')}. Pick a chapter’s drawing in the chapter pane.`, 'info', { label: 'Undo', run: () => this.undo() });
+  }
+
+  /** Opens a JSON for one declared drawing: a missing one, or a newer version. */
+  replaceDrawing(id, { doc, file }) {
     this.tryOpen(() => {
-      if (/\.html?$/i.test(file.name) || /^\s*<(!doctype|html)/i.test(text)) return this.openSources(readPresentationSources(text), file.name);
-      let value;
-      try {
-        value = JSON.parse(text.replace(/^﻿/, ''));
-      } catch (error) {
-        throw new Error(`not valid JSON (${error.message}).`);
-      }
-      if (isStoryFile(value)) return this.openStory(value, file.name);
-      if (value && typeof value === 'object' && Array.isArray(value.modules)) return this.openDiagram(value, { name: file.name, message: `Opened ${file.name}.` });
-      if (value && typeof value === 'object' && (Array.isArray(value.nodes) || Array.isArray(value.states)))
-        throw new Error('the Story editor presents Block diagrams. Flowcharts and statecharts open in the Studio.');
-      throw new Error('expected a Block diagram, a story JSON or an exported presentation HTML.');
-    }, file.name);
+      this.checkDiagram(doc);
+      this.setDrawing(id, doc, file);
+      const name = doc.diagram?.name || id;
+      const entry = this.story.diagrams?.find((d) => d.id === id);
+      if (entry && entry.name !== name) this.commit((st) => (st.diagrams.find((d) => d.id === id).name = name));
+      else (this.persist(), this.refresh({ keepCamera: false }), this.render());
+      this.notify(`Opened ${file} for drawing ${id}.`);
+    }, file);
+  }
+
+  /** Removes a drawing no chapter shows. */
+  removeDrawing(id) {
+    this.commit((st) => {
+      st.diagrams = st.diagrams.filter((d) => d.id !== id);
+    });
+    this.notify(`Removed drawing ${id}.`, 'info', { label: 'Undo', run: () => this.undo() });
   }
 
   /** Shows a Block diagram and the story kept in this browser for its name (or a new one). */
-  openDiagram(doc, { story = null, message = '' } = {}) {
-    validateDocument(doc);
-    if (!doc.modules.length) throw new Error('the diagram has no blocks to present.');
-    this.diagram = structuredClone(doc);
-    this.diagramName = doc.diagram?.name || 'diagram';
-    if (!save(SESSION_KEY, { diagram: this.diagram })) this.notify('This browser is out of storage; the diagram will not be restored after a reload.', 'error');
-    this.layout = null;
-    this.layoutError = null;
-    this.layoutPending = true;
-    this.layoutService.request(this.diagram, { rootGroupId: null });
+  openDiagram(doc, { story = null, file = null, message = '' } = {}) {
+    this.checkDiagram(doc);
+    this.clearDrawings();
+    this.story = emptyStory(); // single-diagram mode until the story below is set
+    const d = this.setDrawing(this.newDrawingId(doc, file), doc, file);
+    if (!save(SESSION_KEY, { diagram: d.doc })) this.notify('This browser is out of storage; the diagram will not be restored after a reload.', 'error');
     this.story = story ?? this.storedStory() ?? emptyStory(this.diagramName);
     this.past = [];
     this.future = [];
@@ -320,15 +540,66 @@ export class StoryEditor {
     if (message) this.notify(message);
   }
 
-  /** An exported presentation: its own diagram and story, both editable again. */
-  openSources({ diagram, story }, name) {
-    this.openDiagram(diagram, { story, message: `Opened ${name ?? 'the presentation'}: diagram and story are editable again.` });
+  /** Several drawings with their story: an exported presentation or this page's last session. */
+  openDrawings(drawings, story, { message = '' } = {}) {
+    for (const d of drawings) this.checkDiagram(d.doc);
+    this.clearDrawings();
+    for (const d of drawings) this.setDrawing(d.id, d.doc, d.file ?? null);
+    this.story = story;
+    this.past = [];
+    this.future = [];
+    this.resetSelection();
+    this.persist();
+    this.refresh({ keepCamera: false });
+    this.render();
+    if (message) this.notify(message);
   }
 
-  /** A story JSON for the open diagram. Undo returns to the previous story. */
+  /** An exported presentation: its own diagram(s) and story, all editable again. */
+  openSources(sources, name) {
+    const message = `Opened ${name ?? 'the presentation'}: ${sources.diagrams ? 'drawings' : 'diagram'} and story are editable again.`;
+    if (!sources.diagrams) return this.openDiagram(sources.diagram, { story: sources.story, message });
+    const drawings = Object.entries(sources.diagrams).map(([id, doc]) => ({ id, doc }));
+    this.openDrawings(drawings, sources.story, { message });
+  }
+
+  /**
+   * A story that declares drawings. Its drawings come from the open diagrams and `pool` (files
+   * opened with it): first by fingerprint, then by id or file name, then by a name only one has.
+   * Drawings it declares but nobody supplied are listed as missing, to open later.
+   */
+  async openMultiStory(story, name, pool = []) {
+    for (const p of pool) this.checkDiagram(p.doc);
+    const candidates = [...pool.map((p) => ({ ...p, id: null })), ...[...this.drawings.values()].map((d) => ({ doc: d.doc, file: d.file, id: d.id }))];
+    const prints = await Promise.all(candidates.map((c) => diagramFingerprint(c.doc)));
+    const free = new Set(candidates.keys());
+    const found = new Map();
+    const take = (entry, test) => {
+      if (found.has(entry.id)) return;
+      const hits = [...free].filter(test);
+      if (hits.length !== 1) return;
+      found.set(entry.id, candidates[hits[0]]);
+      free.delete(hits[0]);
+    };
+    for (const e of story.diagrams) if (e.sha256) take(e, (i) => prints[i] === e.sha256);
+    for (const e of story.diagrams) take(e, (i) => candidates[i].id === e.id);
+    for (const e of story.diagrams) take(e, (i) => (candidates[i].file ?? '').replace(/\.[^.]*$/, '') === e.id);
+    for (const e of story.diagrams) take(e, (i) => (candidates[i].doc.diagram?.name ?? '') === e.name);
+    const drawings = [...found].map(([id, c]) => ({ id, doc: c.doc, file: c.file }));
+    this.openDrawings(drawings, story);
+    const missing = story.diagrams.filter((e) => !found.has(e.id)).map((e) => e.id);
+    const unused = [...free].map((i) => candidates[i].file).filter((f) => f && pool.some((p) => p.file === f));
+    this.notify(
+      `Opened story ${name}.${missing.length ? ` Open the JSON of ${missing.join(', ')} in the Drawings list.` : ''}${unused.length ? ` Not one of its drawings: ${unused.join(', ')}.` : ''}`,
+      missing.length || unused.length ? 'error' : 'info',
+    );
+  }
+
+  /** A story JSON. One with drawings brings its own; otherwise it belongs to the open diagram. */
   openStory(value, name) {
     const story = parseStory(value);
-    if (!this.diagram) throw new Error('open its Block diagram first, then the story.');
+    if (story.diagrams) return this.openMultiStory(story, name);
+    if (!this.drawings.size) throw new Error('open its Block diagram first, then the story.');
     this.replaceStory(story, `Opened story ${name}.`);
     const ref = story.diagram;
     if (ref?.name && ref.name !== this.diagramName) this.notify(`This story was made for “${ref.name}”, not “${this.diagramName}”. Missing wires and blocks are marked.`, 'error');
@@ -338,16 +609,12 @@ export class StoryEditor {
       });
   }
 
-  onLayout(result) {
-    this.layoutPending = false;
-    if (result.error) {
-      this.layoutError = { message: result.error, path: result.path };
-      this.layout = null;
-    } else {
-      this.layoutError = null;
-      this.layout = { svg: result.svg };
-    }
-    this.refresh({ keepCamera: false });
+  onLayout(d, result) {
+    if (this.drawings.get(d.id) !== d) return; // replaced or closed meanwhile
+    d.pending = false;
+    d.svg = result.error ? null : result.svg;
+    d.error = result.error ? result.error : null;
+    this.refresh({ keepCamera: d.id !== this.drawingOf() });
     this.render();
   }
 
@@ -365,8 +632,22 @@ export class StoryEditor {
     return null;
   }
 
+  /**
+   * Keeps the story in this browser. A story with drawings is kept with them in the session,
+   * since several drawings may share one diagram name; a one-diagram story is kept per name.
+   */
   persist() {
-    if (!this.diagram) return;
+    if (this.multi) {
+      const drawings = this.drawingIds()
+        .map((id) => this.drawings.get(id))
+        .filter(Boolean)
+        .map((d) => ({ id: d.id, file: d.file, doc: d.doc }));
+      if (!save(SESSION_KEY, { drawings, story: this.story })) this.notify('The story could not be saved in this browser: storage is full.', 'error');
+      return;
+    }
+    if (!this.drawings.size) return;
+    const first = this.drawings.get(this.drawingIds()[0]);
+    if (storage(SESSION_KEY, null)?.drawings) save(SESSION_KEY, { diagram: first.doc }); // back to one diagram (Undo)
     const all = storage(STORIES_KEY, {});
     all[this.diagramName] = this.story;
     if (!save(STORIES_KEY, all)) this.notify('The story could not be saved in this browser: storage is full.', 'error');
@@ -422,8 +703,10 @@ export class StoryEditor {
   }
 
   newStory() {
-    if (!this.diagram) return;
-    this.replaceStory(emptyStory(this.diagramName), 'Started a new story.');
+    if (!this.isOpen) return;
+    // A story with drawings starts over with the same drawings.
+    const drawings = this.story.diagrams?.map(({ id, name }) => ({ id, name }));
+    this.replaceStory({ ...emptyStory(this.multi ? 'Presentation' : this.diagramName), ...(drawings ? { diagrams: drawings } : {}) }, 'Started a new story.');
   }
 
   /* ---------------- selection ---------------- */
@@ -462,6 +745,12 @@ export class StoryEditor {
     this.fixSelection();
     this.render();
     if (this.step()) this.player.show(this.flatIndex(), { instant: !play, hop: play ? null : this.hop });
+    else this.showEmptyChapter();
+  }
+
+  /** With drawings, a selected chapter (no step) shows its own drawing whole. */
+  showEmptyChapter() {
+    if (this.multi && this.story.chapters[this.sel.ci] && this.sel.si == null) this.player.showChapter(this.sel.ci);
   }
 
   /** The player moved (its own buttons, keys or autoplay): follow it in the panes. */
@@ -475,13 +764,43 @@ export class StoryEditor {
 
   /* ---------------- player ---------------- */
   refresh({ keepCamera = true } = {}) {
-    if (!this.diagram) return;
+    if (!this.isOpen) return;
+    if (this.multi) return this.refreshDrawings(keepCamera);
     if (!this.layout) {
       this.problems = [];
       return this.player.setData({ message: this.layoutError ? `The diagram could not be laid out: ${this.layoutError.message}` : 'Laying out the diagram…', chapters: [] });
     }
     this.problems = storyProblems(this.story, svgIndex(this.layout.svg));
     this.player.setData(presentationData({ svg: this.layout.svg, story: this.story }), { index: this.flatIndex(), instant: true, keepCamera, hop: this.step() ? this.hop : null });
+  }
+
+  /**
+   * Player data and problems for a story with drawings. References are checked by the runtime
+   * against each chapter's drawing. A drawing that is missing, still laying out or failed shows
+   * a placeholder sheet in its chapters so the rest of the story still plays; only missing
+   * sources and unknown selections are story problems.
+   */
+  refreshDrawings(keepCamera) {
+    const ids = this.drawingIds();
+    const indexes = {};
+    const svgs = {};
+    for (const id of ids) {
+      const d = this.drawings.get(id);
+      if (d?.svg) (indexes[id] = svgIndex(d.svg)), (svgs[id] = d.svg);
+      else svgs[id] = placeholderSvg(!d ? `Drawing “${id}” is missing: open its Block diagram JSON in the Drawings list.` : d.error ? `Drawing “${id}” could not be laid out: ${d.error}` : `Laying out drawing “${id}”…`);
+    }
+    this.problems = storyProblems(this.story, { diagrams: indexes }).filter((p) => !(p.type === 'diagram' && this.drawings.has(p.ref) && ids.includes(p.ref)));
+    // Chapters that select an undeclared drawing play over a placeholder too.
+    const view = structuredClone(this.story);
+    const unknown = view.chapters.filter((c) => c.diagram != null && !ids.includes(c.diagram));
+    if (unknown.length) {
+      const id = 'unknown drawing';
+      for (const c of unknown) c.diagram = id;
+      view.diagrams.push({ id, name: id });
+      svgs[id] = placeholderSvg('This chapter selects a drawing the story does not list. Pick one in the chapter pane.');
+    }
+    this.player.setData(presentationData({ svgs, story: view }), { index: this.flatIndex(), instant: true, keepCamera, hop: this.step() ? this.hop : null });
+    this.showEmptyChapter();
   }
 
   pick({ type, id, shift }) {
@@ -516,45 +835,69 @@ export class StoryEditor {
   }
 
   /* ---------------- files ---------------- */
-  /** Player data once the diagram is laid out; otherwise null with a message shown. */
+  /** Player data and editable sources once every drawing is laid out; otherwise null with a message shown. */
   ready(what) {
-    if (!this.diagram) return this.notify(`Open a Block diagram first, then ${what}.`, 'error'), null;
-    if (!this.layout) return this.notify(this.layoutError ? 'The diagram could not be laid out; nothing to export.' : `Wait for the layout to finish, then ${what} again.`, 'error'), null;
-    return presentationData({ svg: this.layout.svg, story: this.story });
+    if (!this.isOpen) return this.notify(`Open a Block diagram first, then ${what}.`, 'error'), null;
+    if (!this.multi) {
+      if (!this.layout) return this.notify(this.layoutError ? 'The diagram could not be laid out; nothing to export.' : `Wait for the layout to finish, then ${what} again.`, 'error'), null;
+      return { data: presentationData({ svg: this.layout.svg, story: this.story }), sources: { diagram: this.diagram, story: this.story } };
+    }
+    // Every listed drawing goes into the page, used or not, and every chapter needs a listed one.
+    const ids = this.drawingIds();
+    const missing = ids.filter((id) => !this.drawings.has(id));
+    if (missing.length) return this.notify(`Open the Block diagram JSON of ${missing.join(', ')} first (Drawings list), then ${what}.`, 'error'), null;
+    const failed = ids.filter((id) => this.drawings.get(id).error);
+    if (failed.length) return this.notify(`Drawing ${failed.join(', ')} could not be laid out; nothing to ${what}.`, 'error'), null;
+    if (this.layoutPending) return this.notify(`Wait for the layout to finish, then ${what} again.`, 'error'), null;
+    const unknown = this.story.chapters.findIndex((c) => c.diagram != null && !ids.includes(c.diagram));
+    if (unknown >= 0) return this.notify(`Chapter ${unknown + 1} selects drawing “${this.story.chapters[unknown].diagram}”, which the story does not list. Pick its drawing first.`, 'error'), null;
+    const svgs = Object.fromEntries(ids.map((id) => [id, this.drawings.get(id).svg]));
+    const diagrams = Object.fromEntries(ids.map((id) => [id, this.drawings.get(id).doc]));
+    return { data: presentationData({ svgs, story: this.story }), sources: { diagrams, story: this.story } };
   }
 
-  pageHtml(data) {
-    return presentationHtml(data, { diagram: this.diagram, story: this.story });
+  /** File names: the diagram's name, or the story title for a story with drawings. */
+  get fileBase() {
+    return safeName(this.multi ? this.story.title : this.diagramName);
   }
 
   exportHtml() {
-    const data = this.ready('export');
-    if (!data) return;
+    const ready = this.ready('export');
+    if (!ready) return;
     if (!flatSteps(this.story).length) return this.notify('Add at least one step before exporting.', 'error');
-    downloadBlob(new Blob([this.pageHtml(data)], { type: 'text/html' }), `${safeName(this.diagramName)}-presentation.html`);
+    downloadBlob(new Blob([presentationHtml(ready.data, ready.sources)], { type: 'text/html' }), `${this.fileBase}-presentation.html`);
     const missing = this.problems.length;
     this.notify(`Exported presentation HTML. Open it here again to keep editing.${missing ? ` ${plural(missing, 'story problem')} skipped when playing.` : ''}`);
   }
 
   preview() {
-    const data = this.ready('preview');
-    if (!data) return;
-    const url = URL.createObjectURL(new Blob([this.pageHtml(data)], { type: 'text/html' }));
+    const ready = this.ready('preview');
+    if (!ready) return;
+    const url = URL.createObjectURL(new Blob([presentationHtml(ready.data, ready.sources)], { type: 'text/html' }));
     const win = window.open(`${url}#step-${this.flatIndex() + 1}`, '_blank');
     if (!win) this.notify('The browser blocked the preview tab. Export the HTML instead.', 'error');
     setTimeout(() => URL.revokeObjectURL(url), 60000);
   }
 
+  /** The story JSON, naming the diagram (or each open drawing) with its fingerprint. */
   async saveStory() {
-    if (!this.diagram) return this.notify('Open a Block diagram first; a story belongs to a diagram.', 'error');
-    const story = { ...this.story, diagram: { name: this.diagramName, sha256: await diagramFingerprint(this.diagram) } };
-    downloadBlob(new Blob([JSON.stringify(story, null, 2) + '\n'], { type: 'application/json' }), `${safeName(this.diagramName)}.story.json`);
+    if (!this.isOpen) return this.notify('Open a Block diagram first; a story belongs to a diagram.', 'error');
+    let story;
+    if (this.multi) {
+      const open = this.story.diagrams.filter((d) => this.drawings.has(d.id));
+      const prints = await diagramFingerprint(Object.fromEntries(open.map((d) => [d.id, this.drawings.get(d.id).doc])));
+      story = { ...this.story, diagrams: this.story.diagrams.map((d) => (prints[d.id] ? { ...d, sha256: prints[d.id] } : d)) };
+    } else {
+      const doc = this.drawings.get(this.drawingIds()[0]).doc;
+      story = { ...this.story, diagram: { name: this.diagramName, sha256: await diagramFingerprint(doc) } };
+    }
+    downloadBlob(new Blob([JSON.stringify(story, null, 2) + '\n'], { type: 'application/json' }), `${this.fileBase}.story.json`);
     this.notify('Saved the story JSON.');
   }
 
   /* ---------------- panes ---------------- */
   render() {
-    const open = Boolean(this.diagram);
+    const open = this.isOpen;
     const panes = storage(PANES_KEY, {});
     this.startEl.hidden = open;
     this.host.hidden = !open;
@@ -564,8 +907,8 @@ export class StoryEditor {
     this.undoBtn.disabled = !this.past.length;
     this.redoBtn.disabled = !this.future.length;
     document.title = open ? `${this.story.title} — blockflow Story editor` : 'blockflow Story editor';
-    this.sourceEl.textContent = open ? this.diagramName : '';
-    this.sourceEl.title = open ? `Block diagram: ${this.diagramName}` : '';
+    this.sourceEl.textContent = !open ? '' : this.multi ? `${plural(this.story.diagrams.length, 'drawing')} · ${this.drawingOf()}` : this.diagramName;
+    this.sourceEl.title = !open ? '' : this.multi ? `Drawings: ${this.drawingIds().join(', ')}. This chapter shows ${this.drawingLabel(this.drawingOf())}.` : `Block diagram: ${this.diagramName}`;
     this.renderHead();
     this.renderStatus();
     if (!open) return this.renderStart();
@@ -574,9 +917,9 @@ export class StoryEditor {
   }
 
   renderHead() {
-    fill(this.crumbs, h('span', { class: 'crumb current', 'aria-current': 'page' }, this.diagram ? this.story.title : 'No diagram'));
+    fill(this.crumbs, h('span', { class: 'crumb current', 'aria-current': 'page' }, this.isOpen ? this.story.title : 'No diagram'));
     this.tools.replaceChildren(
-      ...(this.diagram
+      ...(this.isOpen
         ? [
             button('Preview', () => this.preview(), { variant: 'ghost', icon: 'enter', title: 'Open the presentation in a new tab' }),
             button('Export HTML', () => this.exportHtml(), { variant: 'ghost', icon: 'download', title: 'Download the presentation as one HTML file' }),
@@ -591,6 +934,7 @@ export class StoryEditor {
       this.startEl,
       h('h2', 'Present a Block diagram step by step'),
       h('p', 'Open a Block diagram JSON to start a story, a story JSON for the open diagram, or a presentation HTML exported here to keep editing it. You can also drop the file on this page.'),
+      h('p', 'To compare several diagrams, one per chapter, open or drop them together (with their story JSON, if you have one).'),
       h('div', { class: 'insp-actions' }, button('Open a file…', () => this.fileInput.click(), { variant: 'primary', icon: 'file' })),
       h('p', 'In the Studio, Export › Open in Story editor brings the current Block diagram here.'),
     );
@@ -598,7 +942,7 @@ export class StoryEditor {
 
   renderStatus() {
     const steps = this.story.chapters.reduce((n, c) => n + c.steps.length, 0);
-    const state = !this.diagram
+    const state = !this.isOpen
       ? null
       : this.layoutError
         ? h('span', { class: 'st error' }, icon('error', 12), ' Layout failed')
@@ -607,11 +951,11 @@ export class StoryEditor {
           : h('span', { class: 'st ok' }, icon('check', 12), ' Up to date');
     fill(
       this.status,
-      this.diagram ? h('span', `${plural(this.story.chapters.length, 'chapter')} · ${plural(steps, 'step')}`) : h('span', 'No diagram open'),
+      this.isOpen ? h('span', `${plural(this.story.chapters.length, 'chapter')} · ${plural(steps, 'step')}`) : h('span', 'No diagram open'),
       state,
       this.problems.length ? h('span', { class: 'st warn' }, icon('warn', 12), ` ${plural(this.problems.length, 'story problem')}`) : null,
       h('div', { class: 'spacer' }),
-      this.diagram ? h('span', { class: 'hints' }, 'Click wires to add them to the selected hop · Shift+click starts a new hop · ← → steps') : h('span', { class: 'hints' }, `${modKey} O opens a file`),
+      this.isOpen ? h('span', { class: 'hints' }, 'Click wires to add them to the selected hop · Shift+click starts a new hop · ← → steps') : h('span', { class: 'hints' }, `${modKey} O opens a file`),
     );
   }
 
@@ -625,6 +969,7 @@ export class StoryEditor {
         { label: 'Open…', icon: 'file', action: () => this.fileInput.click() },
         { label: 'Save story JSON', icon: 'download', action: () => this.saveStory() },
         { label: 'New story', icon: 'file', action: () => this.newStory() },
+        { label: 'Add a drawing for chapters…', icon: 'plus', action: () => this.pickDrawing(null) },
       ],
       { label: 'Story' },
     );
@@ -636,12 +981,15 @@ export class StoryEditor {
     const rows = [];
     this.story.chapters.forEach((ch, ci) => {
       const chapterSelected = this.sel.ci === ci && this.sel.si == null;
+      const noDrawing = this.problems.some((p) => p.ci === ci && (p.type === 'diagram' || p.type === 'waveformView'));
       rows.push(
         h(
           'button',
-          { type: 'button', class: ['row', 'story-row', 'story-chapter', chapterSelected && 'selected'], 'aria-current': chapterSelected ? 'true' : undefined, onclick: () => this.select({ ci, si: null }) },
+          { type: 'button', class: ['row', 'story-row', 'story-chapter', chapterSelected && 'selected', noDrawing && 'warn'], 'aria-current': chapterSelected ? 'true' : undefined, onclick: () => this.select({ ci, si: null }) },
           icon('layers', 14),
           h('span', { class: 'row-label' }, ch.title || 'Untitled chapter'),
+          this.multi ? h('span', { class: 'story-tag story-drawing-tag', title: `Drawing: ${this.drawingLabel(this.drawingOf(ci))}` }, this.drawingOf(ci)) : null,
+          noDrawing ? h('span', { class: 'story-warn', title: 'Its drawing or waveform view is missing' }, icon('warn', 12)) : null,
           h('span', { class: 'count' }, String(ch.steps.length)),
         ),
       );
@@ -670,7 +1018,49 @@ export class StoryEditor {
       h('div', { class: 'story-title' }, field('Presentation title', textInput({ value: this.story.title, fidKey: 'story-title', commit: (v) => this.commit((st) => (st.title = v.trim() || 'Presentation')) }))),
       h('div', { class: 'rows story-rows' }, rows.length ? rows : h('div', { class: 'empty-row' }, 'No chapters yet')),
       h('div', { class: 'insp-actions' }, button('Add chapter', () => this.addChapter(), { icon: 'plus', variant: 'ghost' })),
-      this.problems.length ? h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` ${plural(this.problems.length, 'reference')} the diagram or a chapter waveform lacks. They are kept in the story and skipped when playing.`) : null,
+      this.problems.length ? h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` ${plural(this.problems.length, 'reference')} the ${this.multi ? 'drawings' : 'diagram'} or a chapter waveform lacks. They are kept in the story and skipped when playing.`) : null,
+      this.multi ? this.drawingsSection() : null,
+    );
+  }
+
+  /** The story's drawings: which chapters show each, and the JSON of any that is not open. */
+  drawingsSection() {
+    const used = (id) => this.story.chapters.map((c, ci) => ci).filter((ci) => this.drawingOf(ci) === id);
+    const rows = this.story.diagrams.map(({ id, name }) => {
+      const d = this.drawings.get(id);
+      const chapters = used(id);
+      const state = !d ? 'missing' : d.error ? 'failed' : d.pending ? 'laying out' : chapters.length ? `${chapters.length === 1 ? 'chapter' : 'chapters'} ${chapters.map((ci) => ci + 1).join(', ')}` : 'not shown';
+      return h(
+        'div',
+        { class: ['story-drawing', !d && 'missing'], 'data-drawing': id },
+        h(
+          'div',
+          { class: 'story-drawing-text' },
+          h('span', { class: 'mono story-drawing-id' }, id),
+          h('span', { class: 'story-drawing-name', title: d?.file ? `${name} (${d.file})` : name }, name),
+          h('span', { class: ['story-drawing-state', (!d || d.error) && 'warn'] }, !d || d.error ? icon('warn', 12) : null, ` ${state}`),
+        ),
+        !d
+          ? button('Open JSON…', () => this.pickDrawing(id), { variant: 'primary', icon: 'file', attrs: { 'aria-label': `Open the Block diagram JSON of ${id}` } })
+          : iconButton('more', `Drawing ${id} actions`, (e) =>
+              showMenu(
+                e.currentTarget,
+                [
+                  { label: 'Open a newer JSON…', icon: 'file', action: () => this.pickDrawing(id) },
+                  { label: 'Remove drawing', icon: 'trash', danger: true, disabled: chapters.length > 0 || this.story.diagrams.length < 2, action: () => this.removeDrawing(id) },
+                ],
+                { label: `Drawing ${id}`, align: 'right' },
+              ),
+            ),
+      );
+    });
+    return h(
+      'div',
+      { class: 'story-drawings' },
+      h('div', { class: 'insp-section-head' }, h('h3', 'Drawings'), h('span', { class: 'count' }, String(rows.length))),
+      h('p', { class: 'insp-hint' }, 'Each chapter shows one drawing; pick it in the chapter pane. A drawing no chapter shows can be removed.'),
+      ...rows,
+      h('div', { class: 'insp-actions' }, button('Add drawing…', () => this.pickDrawing(null), { icon: 'plus', variant: 'ghost' })),
     );
   }
 
@@ -742,7 +1132,7 @@ export class StoryEditor {
   }
 
   hopsSection(step, edit) {
-    const missing = new Set(this.problems.filter((p) => p.type === 'wire').map((p) => p.ref));
+    const missing = new Set(this.problems.filter((p) => p.type === 'wire' && p.ci === this.sel.ci).map((p) => p.ref));
     return h(
       'div',
       { class: 'insp-section' },
@@ -819,9 +1209,14 @@ export class StoryEditor {
   stepWaveformSection(step, waveform, edit) {
     const index = waveformIndex(waveform);
     const focus = step.waveform ?? {};
+    // With a chapter view, the step can focus one of its windows: the window gives the range.
+    const viewId = this.story.chapters[this.sel.ci].waveformViewId;
+    const view = viewId ? index.views?.find((v) => v.id === viewId) : null;
+    const win = view && focus.windowId ? view.windows.find((w) => w.id === focus.windowId) : null;
     const refs = (type) => new Set(this.problems.filter((p) => p.ci === this.sel.ci && p.si === this.sel.si && p.type === type).map((p) => p.ref));
     const tidy = (s) => {
       for (const key of ['signals', 'links', 'markers']) if (s.waveform?.[key] && !s.waveform[key].length) delete s.waveform[key];
+      if (s.waveform && s.waveform.windowId == null) delete s.waveform.windowId;
       if (s.waveform && !Object.keys(s.waveform).length) delete s.waveform;
     };
     const setList = (key, id, on) =>
@@ -837,7 +1232,7 @@ export class StoryEditor {
       textInput({
         type: 'number',
         value: focus[key] == null ? '' : String(focus[key]),
-        placeholder: String(key === 'from' ? 0 : waveform.length),
+        placeholder: String(key === 'from' ? (win?.from ?? 0) : (win?.to ?? waveform.length)),
         ariaLabel: key === 'from' ? 'Window from tick' : 'Window to tick',
         fidKey: `story-wf-${key}`,
         min: 0,
@@ -858,13 +1253,24 @@ export class StoryEditor {
           )
         : null;
     const missing = [...refs('signal'), ...refs('link'), ...refs('marker')];
+    const windowOptions = view
+      ? [{ value: '', label: 'Every window' }, ...view.windows.map((w) => ({ value: w.id, label: `${w.label || w.id} · ${w.from}–${w.to}` })), ...(focus.windowId && !win ? [{ value: focus.windowId, label: `${focus.windowId} (not in the view)` }] : [])]
+      : null;
     return h(
       'div',
       { class: 'insp-section stack' },
       h('div', { class: 'insp-section-head' }, h('h3', 'Waveform focus')),
       h('p', { class: 'insp-hint' }, 'The ticks the cursor sweeps while this step plays, and what to emphasise: when anything is checked, the rest is dimmed. A signal with a Block port also lights the wires at that port.'),
+      windowOptions
+        ? field(
+            'Window',
+            select(windowOptions, focus.windowId ?? '', (v) => edit((s) => ((s.waveform ??= {}).windowId = v || null, tidy(s))), { fidKey: 'story-wf-window', ariaLabel: 'Window of the chapter view' }),
+            { hint: 'The other windows dim while this step plays; From and To default to the window.' },
+          )
+        : null,
+      refs('waveformWindow').size ? h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` Window ${[...refs('waveformWindow')].join(', ')} is not in the chapter’s view; every window plays.`) : null,
       h('div', { class: 'grid2' }, field('From tick', num('from')), field('To tick', num('to'))),
-      refs('window').size ? h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` From ${focus.from ?? 0} to ${focus.to ?? waveform.length} is not a window of this waveform (0–${waveform.length}); the whole capture plays.`) : null,
+      refs('window').size ? h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` From ${focus.from ?? win?.from ?? 0} to ${focus.to ?? win?.to ?? waveform.length} is not inside ${win ? `window ${win.id} (${win.from}–${win.to})` : `this waveform (0–${waveform.length})`}; ${win ? 'the whole window' : 'the whole capture'} plays.`) : null,
       group('Signals', 'signals', index.signals, (s) => s.id, (s) => `${s.label ?? s.id}${s.port ? ` · ${s.port}` : ''}`),
       group('Links', 'links', index.links, (l) => l.ref, (l) => l.label || l.ref),
       group('Markers', 'markers', index.markers, (m) => m.id, (m) => m.label || m.id),
@@ -900,6 +1306,10 @@ export class StoryEditor {
   /** The chapter's waveform: open a saved one, or create/edit it in the Waveform editor. */
   chapterWaveformSection(chapter, ci) {
     const wf = chapter.waveform;
+    const viewId = chapter.waveformViewId;
+    const views = wf?.views ?? [];
+    const known = views.some((v) => v.id === viewId);
+    const setView = (v) => this.commit((st) => (v ? (st.chapters[ci].waveformViewId = v) : delete st.chapters[ci].waveformViewId), { keepCamera: true });
     return h(
       'div',
       { class: 'insp-section stack' },
@@ -907,12 +1317,24 @@ export class StoryEditor {
       wf
         ? h('p', { class: 'insp-hint' }, `${wf.title} · ${plural(wf.signals.length, 'signal')} · ${wf.length} ${wf.timescale}. Shown under the diagram while this chapter plays.`)
         : h('p', { class: 'insp-hint' }, 'Optional. A waveform shown under the diagram while this chapter plays; each step can focus a window, signals, links and markers of it.'),
+      wf && (views.length || viewId)
+        ? field(
+            'Shown as',
+            select(
+              [{ value: '', label: 'Timeline (whole capture)' }, ...views.map((v) => ({ value: v.id, label: `View: ${v.label || v.id} · ${plural(v.windows.length, 'window')}` })), ...(viewId && !known ? [{ value: viewId, label: `${viewId} (not in the waveform)` }] : [])],
+              viewId ?? '',
+              (v) => setView(v),
+              { fidKey: 'story-wf-view', ariaLabel: 'How this chapter shows its waveform' },
+            ),
+            { hint: viewId && !known ? 'The waveform has no view with this ID; the timeline plays. Pick a view or the timeline.' : 'A view stacks its windows (stages) under the diagram; each step can focus one window.' },
+          )
+        : null,
       h(
         'div',
         { class: 'insp-actions' },
         button(wf ? 'Edit in Waveform editor' : 'Create in Waveform editor', () => this.editWaveform(ci), { variant: wf ? 'ghost' : 'primary', icon: 'enter' }),
         button('Open waveform JSON…', () => ((this.waveTarget = ci), this.waveInput.click()), { variant: 'ghost', icon: 'file' }),
-        wf ? button('Remove', () => (this.commit((st) => delete st.chapters[ci].waveform), this.notify('Removed the chapter waveform.', 'info', { label: 'Undo', run: () => this.undo() })), { variant: 'ghost', icon: 'trash' }) : null,
+        wf ? button('Remove', () => (this.commit((st) => (delete st.chapters[ci].waveform, delete st.chapters[ci].waveformViewId)), this.notify('Removed the chapter waveform.', 'info', { label: 'Undo', run: () => this.undo() })), { variant: 'ghost', icon: 'trash' }) : null,
       ),
     );
   }
@@ -977,10 +1399,24 @@ export class StoryEditor {
     );
     replaceKeepingFocus(
       this.editBody,
-      h('div', { class: 'insp-section stack' }, field('Chapter title', textInput({ value: chapter.title, fidKey: 'story-chapter-title', commit: (v) => this.commit((st) => (st.chapters[ci].title = v)) }))),
+      h('div', { class: 'insp-section stack' }, field('Chapter title', textInput({ value: chapter.title, fidKey: 'story-chapter-title', commit: (v) => this.commit((st) => (st.chapters[ci].title = v)) })), this.chapterDrawingField(chapter, ci)),
       this.chapterWaveformSection(chapter, ci),
       h('div', { class: 'insp-actions' }, button('Add step to this chapter', () => this.addStep(ci), { icon: 'plus', variant: 'ghost' })),
     );
+  }
+
+  /** Which drawing the chapter shows; with one diagram, how to add another. */
+  chapterDrawingField(chapter, ci) {
+    if (!this.multi)
+      return field('Drawing', h('div', { class: 'insp-actions' }, button('Add another drawing…', () => this.pickDrawing(null), { variant: 'ghost', icon: 'plus' })), {
+        hint: `Every chapter shows ${this.diagramName}. Add more Block diagrams to give each chapter its own, for example one per architecture.`,
+      });
+    const ids = this.drawingIds();
+    const id = this.drawingOf(ci);
+    const options = ids.map((d) => ({ value: d, label: this.drawingLabel(d) }));
+    if (!ids.includes(id)) options.unshift({ value: id, label: `${id} (not listed)` });
+    const hint = !ids.includes(id) ? 'The story does not list this drawing. Pick one.' : chapter.diagram == null ? 'Not set: the first drawing in the list.' : 'The wires and blocks of this chapter refer to this drawing.';
+    return field('Drawing', select(options, id, (v) => this.commit((st) => (st.chapters[ci].diagram = v), { keepCamera: false }), { fidKey: 'story-chapter-drawing', ariaLabel: 'Drawing this chapter shows' }), { hint });
   }
 
   /* ---------------- structure edits ---------------- */
@@ -995,7 +1431,10 @@ export class StoryEditor {
 
   addChapter() {
     const at = this.story.chapters.length;
-    this.commit((st) => st.chapters.push(newChapter(`Chapter ${at + 1}`)));
+    // A new chapter shows the selected chapter's drawing.
+    const drawing = this.multi && this.story.chapters.length ? this.drawingOf() : null;
+    const own = drawing != null && drawing !== this.story.diagrams[0].id ? { diagram: drawing } : {};
+    this.commit((st) => st.chapters.push({ ...newChapter(`Chapter ${at + 1}`), ...own }));
     this.select({ ci: at, si: null });
   }
 

@@ -6,6 +6,14 @@ stages within one pass; individual features own their geometry and routing polic
 `layoutDiagram` accepts the normalized result of `createDiagramModel`, not authoring JSON.
 The public APIs, schema and layout output are unchanged by this organization.
 
+The initial `@root` placement uses the complete serialized ELK input as its key,
+including the ordered hierarchy, ports, edges and layout options. Each runtime
+or worker keeps its eight most recently used placements. Entries whose combined
+input and output exceed 262,144 UTF-16 code units bypass storage. A hit restores
+a private ELK result, including port coordinates and edge sections. The current
+model still supplies labels and styles, and Grid, port refinement and routing
+run for the current view. Failed ELK calls can be retried.
+
 Grid additionally plans routing channels during placement and routes them immediately
 before signal restoration. `channel-allocation.js` owns interval coloring and
 required track-space measurement. Grid owns its local spacing budgets and access
@@ -15,19 +23,28 @@ and never enter the public layout or saved model. See
 [Grid channel contracts](layout-defaults.md#grid-routing-channels) for eligibility,
 fallbacks and derived routing diagnostics. Requested Grid gaps are minima.
 
+When a partial Grid mixes fixed cells and automatic children, `placePartialGrid`
+reuses the placement for an identical serialized ELK input. The key includes
+ordered children and their measured sizes, ordered projected edges and all layout
+options. Each runtime or worker retains up to 16 placements in least-recently-used
+order and skips keys longer than 65,536 UTF-16 code units. Each value contains
+the local child IDs and positions and the outer width and height. The caller
+applies the current origin and padding and reroutes against the current diagram
+on every layout. A new worker starts with an empty cache.
+
 ## Phase boundaries
 
 `pipeline.js` uses explicit functions rather than a configurable pass registry.
 The order is part of the runtime contract; grouping phases does not remove the
 intermediate route repairs needed by later placement/Port scoring.
 
-| Phase              | Ownership and permitted changes                                                                                                                                                                                      |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Compile and ELK    | Compile private signal/receiver envelopes, measure and place nodes; convert ELK output to owned absolute geometry. Treat the compiled model as read-only.                                                            |
-| `placeNodes`       | Restore Concat anchors and boundary Port order; place Grid cells and repair baseline routes, or repair excluded/Concat edges.                                                                                        |
-| `refineAnchors`    | Refine unpinned peripheral groups, plan/reflow Auto channels, align Terminals and receiver nodes, then adjust Ports. Move owned helper geometry together and use bounded route trials for scoring.                   |
-| `routeConnections` | Keep nodes and anchors fixed. Apply Container entry and outer feedback, then collect Grid/Auto/inter-Container demands together and commit independent corridor batches atomically.                                  |
-| `completeLayout`   | Restore semantic Nets, apply Container exit/receiver-tail and stroke-spacing repairs with labels pinned, then place final labels/arrows and normalize scene coordinates. Finalization may translate the whole scene. |
+| Phase              | Ownership and permitted changes                                                                                                                                                                                                                                                        |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Compile and ELK    | Compile private signal/receiver envelopes, measure and place nodes; convert ELK output to owned absolute geometry. Treat the compiled model as read-only.                                                                                                                              |
+| `placeNodes`       | Restore Concat anchors and boundary Port order; place Grid cells and repair baseline routes, or repair excluded/Concat edges.                                                                                                                                                          |
+| `refineAnchors`    | Refine unpinned peripheral groups, plan/reflow Auto channels, align Terminals and receiver nodes, then adjust Ports. Move owned helper geometry together and use bounded route trials for scoring.                                                                                     |
+| `routeConnections` | Keep nodes and anchors fixed. Apply Container entry and outer feedback, then collect Grid/Auto/inter-Container demands together and commit independent corridor batches atomically.                                                                                                    |
+| `completeLayout`   | Restore semantic Nets, apply Container exit/receiver-tail and stroke-spacing repairs with labels pinned, optimize eligible Boundary access/trunks on frozen node geometry, then place final labels/arrows and normalize scene coordinates. Finalization may translate the whole scene. |
 
 Synthetic signal nodes remain available through the first four phases. Container
 exit repair deliberately follows semantic restoration; moving it earlier would
@@ -48,6 +65,12 @@ receiver-label second pass repeats the same pipeline with a frozen selection.
   stroke-envelope proximity with same-Net/common-endpoint exemptions. These are
   different policies, not interchangeable definitions of a single crossing count.
   Port-specific obstacle/anchor-shift scoring remains with Port adjustment.
+- `port-trial.js` isolates the moving ports, their terminal or signal helpers
+  and any moving wrapper. After geometry checks, it gives each incident branch
+  a writable edge record for ordinary routing. Every candidate is scored against
+  the complete scene. Accepted geometry is published to the existing nodes so
+  active channel plans stay attached. A rejected or failed candidate is discarded.
+  The terminal label fallback keeps its pre-search snapshot for comparison.
 - `routing-trial.js` owns optional candidate evaluation and commit. Callers clone,
   edit and check geometry first; it catches route-search failure, then calls the
   feature's acceptance policy and commits only an accepted result. Acceptance
@@ -133,7 +156,7 @@ source documents, normalized inputs, authored Block overrides and omitted fields
 are never backfilled or mutated. Layout geometry and Ports are rebuilt using the
 existing dimension logic, rather than stretching frames after placement.
 
-The shared `layoutDiagram(model, { rootGroupId })`, Worker, Node and Agent Kit paths
+The shared `layoutDiagram(model, { rootGroupId })`, Worker, Node and CLI paths
 use this contract. No public function signature changes. Invalid values retain
 path-bearing validation errors, such as `layout.blockMinWidth` or
 `groups[0].layout.blockMinHeight`. Switching to Auto layout requires removing these
@@ -164,7 +187,7 @@ does not guarantee shorter routes or a smaller diagram.
 Inputs and normalized models remain unchanged. Invalid values, including `null`,
 `"auto"` and any alignment under Auto layout, produce path-bearing validation
 errors (`layout.blockAlign` or `groups[0].layout.blockAlign`). Switching to Auto
-requires removing this Grid-only property. Worker, scoped view, Node and Agent Kit
+requires removing this Grid-only property. Worker, scoped view, Node and CLI
 paths share this contract and existing API signatures.
 
 ## Grid-owned placement relationships
@@ -420,8 +443,8 @@ labels, Terminals, feedback and both flow directions; geometry-only assertions c
 detect every change in identities, masks or SVG styling.
 
 Blockchart layout is shared by Preview, DOM, Node export, offline and the standalone Agent
-Kit. Rebuild `build:agent-kit`, `build`, `build:offline` and `build:dom-example` after runtime
-changes; the Agent Kit freshness tests require matching generated artifacts. Choose browser
+Kit. Rebuild `build:cli`, `build`, `build:offline` and `build:dom-example` after runtime
+changes; the CLI freshness tests require matching generated artifacts. Choose browser
 checks for the affected interactions. Flowchart has a separate pipeline under
 `src/lib/flowchart`; this layout folder does not depend on it.
 
@@ -752,6 +775,13 @@ in `tests/lib/receiver-rails.test.js`.
 
 ## Stroke-aware approach spacing
 
+Spacing repair checks for parallel approach issues before building scene geometry.
+While it tests alternative rails for one branch, `approach-quality.js` reuses
+the results for identical directed segments against that iteration's fixed peers.
+Clearance-expanded peer bounds skip distant segments. Exact checks and the
+original accumulation order determine each score. Each branch and iteration
+gets a fresh scorer, including trials inside a disposable batch.
+
 After Container-exit and receiver-rail repair, `approach-spacing.js` checks distinct
 semantic Nets for near-parallel stroke contact, including a short positive
 projection overlap beside a bend. Centerline non-overlap alone is insufficient:
@@ -929,9 +959,9 @@ visible to the next wire's evaluation.
 ## Rendered SVG identity contract
 
 `renderSvg(layout, { idPrefix })` adds selection metadata to the existing drawing.
-The Worker, Studio SVG export and Agent Kit converter use this same renderer.
+The Worker, Studio SVG export and CLI converter use this same renderer.
 For the same layout and `idPrefix`, `renderSvg()` returns identical SVG text.
-Worker replies use that text directly. The Agent Kit converter appends its existing
+Worker replies use that text directly. The CLI converter appends its existing
 single trailing newline, so `convertDiagram(...).text === renderSvg(layout) + '\n'`.
 Consumers can
 style the actual SVG elements without reconstructing geometry.
@@ -979,3 +1009,175 @@ existing `data-net` and `data-connections` contract.
 All body, text, path and arrow coordinates, masks, styles, paint order and path
 sharing behavior remain those of the supplied layout. Metadata is derived at
 render time and is never persisted into authoring JSON.
+
+## Target-aware Boundary access and routing-only fanout
+
+The ordered Boundary routing stages are listed in `optimizeBoundaryAccess()`
+in `layout/boundary-access.js`. It aligns Boundary ports, selects a common entry
+prefix, reuses receiver rails, spaces shared runs and evaluates direct aligned
+fanouts. Each stage receives the preceding stage's accepted geometry. Trials that
+reroute semantic edges use the restored Net model for selection and the compiled
+model for the subsequent repair. Each strategy applies its own acceptance rules.
+
+After semantic exit/receiver/spacing repairs, `boundary-access.js` offers bounded
+port-coordinate trials on expanded Boundaries. This is a routing refinement:
+module positions/sizes, frame bounds, Grid cells, authored port sides/order and
+all authoring/normalized model data stay fixed. Initial ELK/order repair remains
+required. No schema field or layout option enables this behavior.
+
+`boundary-port-plan.js` considers internal peers on each side. A single peer offers
+its corresponding coordinate. A fanout offers entry coordinates just before/after
+its target envelopes, with a stroke/escape-aware margin. All ports on a wall are
+packed together, retaining declaration order, >=24px anchor pitch and label-aware
+separation. Visible labels must remain inside the side's available extent and clear
+the Boundary heading/other names. Unconnected or protected ports are hard pins.
+Infeasible packing leaves that side unchanged; this pass does not resize frames.
+Both source and target Boundary attachments use the required fixed router after
+an accepted port move. Ports may expose `boundaryAlignment:"peer"` to indicate a
+peer-guided anchor (including a fanout entry corridor, not necessarily one peer's
+exact coordinate). Consumers use the final anchor and label bounds.
+
+The selected incident routes are rerouted on a disposable copy, then receive the
+existing semantic repairs. Candidates must remain orthogonal, within their routing
+scope, clear of hardware, Boundary headings, foreign port labels and pinned Net
+names, and retain valid attachments. Collinear reversals are rejected. Foreign-Net
+overlap pairs/spans, proximity pairs/count and proper crossings cannot increase;
+physical Net length cannot increase either. Lexicographic improvement ranks overlap,
+proximity count/weighted deficit, crossings, physical Net length, branch bends and
+branch length. Failed searches/quality checks discard the whole copy. Required
+baseline routing errors still propagate normally.
+
+Alignment and shared-prefix candidates copy the moving Boundary ports, including
+their label geometry. Semantic repair can replace geometry on neighbouring Nets,
+so each candidate owns every connection record. Frozen hardware and the prior
+route sections are shared until a repair replaces a route. The full-scene quality
+check accumulates overlap spans during the same traversal that counts Net pairs.
+
+Physical length uses `uniqueNetLength`: collinear intervals are merged per Net
+(with the existing 1e-6 geometry tolerance). This avoids charging a shared fanout
+prefix once per branch. Different Nets never share this cost exemption.
+
+`boundary-fanout.js` then offers routing-only common entry prefixes for an
+unlabelled/hidden-label fanout sourced at a Boundary Port. All participating branches
+must be inside that Boundary. Existing valid branch vertices offer forks; on a
+private draft the other tails route from that fork, then receive the exact original
+source prefix. The Boundary anchor is restored before validation/publication. No
+synthetic placement node/rank/constraint is introduced. Every branch's ID, endpoint,
+order, style, feedback and constraint survive. Successful paths expose
+`routingInfo.boundaryFanout:"shared"` and `netTrunkSections:1`: the first section is
+the common prefix painted with netStyle; remaining sections retain branch styles.
+SVG de-duplicates the common section and retains data-connections/data-endpoints
+for its participating branches and the common source arrow. Junctions are derived
+from final semantic geometry as usual.
+
+After common-entry selection, `fanout-rails.js` also offers existing same-Net
+receiver-rail coordinates. It slides only the last two interior bends of an
+eligible unlabelled/hidden-label shared Boundary fanout tail; source prefixes,
+port anchors, module/frame/Grid geometry and every branch property remain fixed.
+The offered peer rail must overlap the tail's cross-axis span and have matching
+stroke color/width/dash/opacity. Differently painted overlapping peers, foreign
+Nets, pinned names, reserved/outer routes and Concat/compound receivers are excluded.
+The move must retain its original endpoint-facing direction and at least the
+previously satisfied endpoint escape/arrow clearance. Changed spans must clear
+inflated foreign hardware, scopes, headings and foreign port/Net labels.
+The same overlap/proximity/crossing and physical-Net-length acceptance policy
+applies, with at most four accepted rounds, eight peer coordinates per tail and
+32 candidate checks in total. No eligible tail means no extra quality search.
+Success adds routingInfo.sameNetRail="reused"; all other metadata is retained.
+This is a local merge into an existing path, not a new placement edge or a global
+reroute. Shared source SVG ownership and normal final junction derivation remain.
+Regression: tests/lib/fanout-rails.test.js and
+tests/fixtures/blockchart/component0-shared-rail.json cover four orientations,
+source-prefix/anchor/property preservation, idempotence, style/protection/obstacle
+fallbacks and full/scoped Component0.high reuse.
+
+After rail reuse, `fanout-clearance.js` can spend a bounded amount of physical
+wire length on comfortable spacing inside an existing channel. It moves a whole
+connected collinear run, including shared forks and section joins, rather than
+moving each branch separately. Receiver rails aim for 32 units from facing
+hardware; perpendicular feed runs aim for 24. A narrower channel uses its midpoint.
+Already comfortable runs stay fixed. Module/frame/Grid geometry and all endpoint
+anchors, branch order, paint, feedback and constraints remain unchanged.
+
+Only uniformly painted, unlabelled/hidden-label shared Boundary fanouts with
+ordinary module receivers participate. Protected/reserved/outer paths and
+compound/Concat receivers retain their baseline. A proposal must retain endpoint
+directions and previously satisfied arrow escapes, clear inflated hardware, scope,
+headings and foreign labels, and pass the same foreign-overlap/proximity/crossing
+safety checks above. Branch bend totals cannot grow. Unlike the preceding
+length-reduction passes, this final spacing pass allows cumulative physical length
+growth per participating Net of at most the smaller of 128 units and 10% of its
+length before spacing. It considers up to eight Nets with 2..8 branches and at most
+16 trial moves total; blocked, unsafe or over-budget proposals roll back completely.
+No eligible proposal means no additional quality evaluation. Successful Nets carry
+runtime-only routingInfo.fanoutClearance="spaced". No authoring setting is added.
+Regressions: tests/lib/fanout-clearance.test.js (four orientations, stable shared
+forks/properties/anchors, narrow channels, idempotence, protected names, foreign
+crossings and length-budget rollback) and the full/scoped Component0 fixture.
+
+Finally, `fanout-direct.js` offers a complete single-rail topology for an expanded
+Boundary fanout whose ordinary module targets have aligned, equally facing Ports.
+All branches must share a source, scope and stroke paint; visible/pinned names,
+reserved/outer routes and compound/Concat targets are excluded. The source enters
+one perpendicular rail, and each target receives a straight branch along its Port
+normal. Internal forks have no Port-facing escape constraint; only actual source
+and receiver anchors impose those directions. This removes redundant doglegs that
+can survive independent tail routing and local rail reuse.
+
+The preferred receiver clearance is 32 units, with a 24-unit minimum (or a larger
+required arrow escape). The rail also clears the source Port label by 8 units
+when their spans overlap. Source placement and the complete Net tree are evaluated
+together: retain the current source position and offer the target-anchor median
+(the middle-pair average for even fanouts). The median is packed along the authored
+wall, with all other Ports fixed, using the same heading/frame, declaration-order
+and label-aware pitch limits as Boundary alignment. Walls above 16 Ports and
+sources incident on any connection outside this Net retain their source anchor.
+For each source position, up to three rail coordinates are offered: preferred,
+feasible-interval midpoint, and the 24-unit receiver-side limit. A source move
+translates only its Port coordinate, labelPosition and labelBounds along that wall,
+and reports boundaryAlignment="peer". The moved label must clear node/Port/Net
+labels, module bodies and foreign wires. Target anchors and all block/Grid/frame
+geometry remain fixed. Insufficient space retains baseline. Whole
+Net proposals must clear inflated hardware, headings, scope and foreign labels,
+and cannot worsen foreign-wire overlap/proximity/crossings, physical Net length
+or branch bend totals. Shared section ownership, styles, IDs, order, feedback and
+Placement/constraint properties remain intact. Equal-quality candidates retain the
+current source. Geometric failures can try another rail coordinate, but a valid
+preferred rail is not tightened merely to improve length. Complete source/tree
+proposals compete under the existing nonincreasing-length quality contract;
+the source move does not invoke the corridor-spacing length allowance. Preferred
+topologies stay fixed on repeated refinement. Final junctions/arrows derive from the new
+sections. Success reports runtime-only routingInfo.fanoutTopology="single-rail",
+method="shared-rail", reason="aligned-boundary-fanout" and the existing
+boundaryFanout="shared"/netTrunkSections:1 contract. Earlier local sameNetRail and
+fanoutClearance diagnostics are removed for these rewritten paths.
+
+This optional pass considers at most eight Nets of 2..8 branches and 16 proposals
+total, after the local sharing/clearance passes; it adds no new authoring setting.
+Regressions: tests/lib/fanout-direct.test.js and
+tests/fixtures/blockchart/single-port-fanout.json cover all four orientations,
+source-label/block spacing, compact/unequal block heights, joint source/tree
+placement, fixed wall peers, foreign wire/name/body protection, incident-edge
+pinning, obstacle/protection/foreign-crossing fallbacks, idempotence, metadata
+preservation and full/Core shared SVG ownership.
+
+Named signal/receiver trunks already compiled by the signal phase remain pinned;
+this pass does not rebuild or move their labels. Likewise reserved Grid/Auto/Group
+tracks, outer feedback, Collection/collapsed sources and ports incident on protected
+routes remain fixed. A label is not required to share a fanout trunk; visible named
+Nets retain their existing compiled sharing. Placement=false routes participate in
+routing/clearance costs but never become placement edges.
+
+Budgets: skip this optional refinement above 128 semantic branches; consider up to
+four Boundaries, <=16 ports per wall, <=32 incident reroutes per proposal, and 16
+port proposals total. Fanout considers up to eight Net groups with 2..8 branches,
+six existing-prefix proposals per group and 16 total fork trials. These bound work,
+not accepted document size. A crowded/pinned/over-budget case retains valid baseline
+geometry. More port/corridor space can still be requested through existing layout
+spacing; this pass never changes Grid spacing silently.
+
+Regression: `tests/lib/boundary-access.test.js` covers four faces, fixed geometry,
+Placement independence on a frozen scene, hard pins, failed/colliding trials,
+full/scoped multiple-ports layouts, branch styling/feedback/order, visible/hidden
+labels and shared SVG identity. Fixture:
+`tests/fixtures/blockchart/boundary-side-fanout.json`.

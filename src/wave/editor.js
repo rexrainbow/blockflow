@@ -1,6 +1,6 @@
 import './wave.css';
 import { h, fill, replaceKeepingFocus, storage, store as save, modKey } from '../studio/ui/dom.js';
-import { iconButton, button, field, textInput, segmented, checkbox, showMenu, closeMenu, modal } from '../studio/ui/controls.js';
+import { iconButton, button, field, textInput, segmented, checkbox, select, showMenu, closeMenu, modal } from '../studio/ui/controls.js';
 import { icon } from '../studio/ui/icons.js';
 import { copyJsonText, sizeText } from '../studio/ui/clipboard.js';
 import { PREFS_KEY } from '../studio/core/store.js';
@@ -14,6 +14,7 @@ import {
   applyWaveformOps,
   layoutWaveform,
   renderWaveformSvg,
+  renderWaveformLayoutSvg,
   importVcd,
   listVcdSignals,
 } from '../lib/waveform/index.js';
@@ -74,6 +75,8 @@ export class WaveEditor {
     this.linkFrom = null; // edge selection waiting for a link target
     this.zoom = 24; // pixels per tick
     this.snap = 'tick';
+    /** The named view drawn on the canvas (doc.views), or null for the single timeline. */
+    this.viewId = null;
     // How links are drawn: a renderer option only (docs/waveform-runtime.md), kept per browser.
     const route = storage(VIEW_KEY, {}).linkRoute;
     this.linkRoute = LINK_ROUTES.includes(route) ? route : 'auto';
@@ -83,7 +86,7 @@ export class WaveEditor {
     this.bindKeys();
     this.bindDrop();
     const session = storage(SESSION_KEY, null);
-    if (session?.doc) this.tryRun(() => this.open(session.doc, { message: null, fit: true }));
+    if (session?.doc) this.tryRun(() => this.open(session.doc, { message: null, fit: true, view: session.viewId }));
     this.render();
     /** Settles once a Story editor hand-off (if any) has been opened. */
     this.started = this.receiveFromStory();
@@ -184,6 +187,11 @@ export class WaveEditor {
     this.listen(this.canvas, 'pointercancel', () => this.cancelDrag());
     this.listen(this.canvas, 'pointerleave', () => ((this.hover = null), this.renderStatus()));
     this.listen(this.canvas, 'dblclick', (e) => this.doubleClick(e));
+    const resized = new ResizeObserver(() => {
+      if (this.viewId && this.doc && this.drawn && JSON.parse(this.drawn.key).width !== this.viewWidth()) this.renderStage();
+    });
+    resized.observe(this.scroller);
+    this.cleanups.push(() => resized.disconnect());
   }
 
   togglePane(which) {
@@ -327,12 +335,13 @@ export class WaveEditor {
 
   /* ---------------- documents and history ---------------- */
   /** Opens a waveform document (normalized by the runtime). Undo returns to the previous one. */
-  open(value, { message = '', fit = false } = {}) {
+  open(value, { message = '', fit = false, view = null } = {}) {
     const doc = parseWaveform(value);
     if (this.doc) this.past.push(JSON.stringify(this.doc));
     this.future = [];
     this.sel = null;
     this.linkFrom = null;
+    this.viewId = view && doc.views?.some((v) => v.id === view) ? view : null;
     this.setDoc(doc);
     if (fit) requestAnimationFrame(() => this.fit());
     if (message) this.notify(message);
@@ -456,7 +465,8 @@ export class WaveEditor {
   setDoc(doc) {
     this.doc = doc;
     this.problems = waveformProblems(doc);
-    if (!save(SESSION_KEY, { doc })) this.notify('This browser is out of storage; the waveform will not be restored after a reload.', 'error');
+    if (this.viewId && !doc.views?.some((v) => v.id === this.viewId)) this.viewId = null;
+    if (!save(SESSION_KEY, { doc, viewId: this.viewId })) this.notify('This browser is out of storage; the waveform will not be restored after a reload.', 'error');
     this.fixSelection();
     this.render();
   }
@@ -550,6 +560,8 @@ export class WaveEditor {
 
   /** Exports draw the whole capture at the runtime's default scale, with a readable tick step and the chosen link drawing. */
   exportOptions() {
+    // A view exports its stacked windows at the runtime's page width; each window fits it.
+    if (this.viewId) return { view: this.viewId, width: 1200, labelWidth: Math.min(this.labelWidth(), 1200 - 160), linkRoute: this.linkRoute };
     return { tickStep: this.tickStep(24), labelWidth: this.labelWidth(), linkRoute: this.linkRoute };
   }
 
@@ -578,6 +590,8 @@ export class WaveEditor {
   select(sel) {
     this.sel = sel;
     this.fixSelection();
+    // A view or window is edited where it is drawn: selecting it shows its view.
+    if ((sel?.type === 'view' || sel?.type === 'window') && this.sel && this.viewId !== sel.viewId) return this.showView(sel.viewId);
     this.render();
   }
 
@@ -598,6 +612,16 @@ export class WaveEditor {
     }
     if (s.type === 'link' && !this.doc.links?.[s.index]) return gone();
     if (s.type === 'marker' && !this.doc.markers?.some((m) => m.id === s.id)) return gone();
+    if (s.type === 'view' && !this.viewById(s.viewId)) return gone();
+    if (s.type === 'window' && !this.windowById(s.viewId, s.windowId)) return gone();
+  }
+
+  viewById(id) {
+    return this.doc?.views?.find((v) => v.id === id) ?? null;
+  }
+
+  windowById(viewId, windowId) {
+    return this.viewById(viewId)?.windows.find((w) => w.id === windowId) ?? null;
   }
 
   /* ---------------- view ---------------- */
@@ -622,8 +646,28 @@ export class WaveEditor {
     return Math.round(Math.min(NAMES_MAX, Math.max(NAMES_MIN, widest + 24)));
   }
 
+  /** The stacked view's page width: the scroller, less the sheet's margins. */
+  viewWidth() {
+    return Math.max(320, Math.round((this.scroller.clientWidth || 1000) - 32));
+  }
+
   viewOptions() {
+    if (this.viewId) {
+      const width = this.viewWidth();
+      // Each window fits this width; the names column must leave the runtime its plot minimum.
+      return { view: this.viewId, width, labelWidth: Math.max(40, Math.min(this.labelWidth(), width - 160)), idPrefix: ID_PREFIX, linkRoute: this.linkRoute };
+    }
     return { pixelsPerTick: this.zoom, tickStep: this.tickStep(), labelWidth: this.labelWidth(), idPrefix: ID_PREFIX, linkRoute: this.linkRoute };
+  }
+
+  /** Draws a named view (its windows stacked, each fitted to the width), or the timeline (null). */
+  showView(id) {
+    this.viewId = id && this.viewById(id) ? id : null;
+    save(SESSION_KEY, { doc: this.doc, viewId: this.viewId });
+    this.drawn = null;
+    this.hover = null;
+    this.render();
+    if (!this.viewId) requestAnimationFrame(() => this.fit());
   }
 
   setLinkRoute(route) {
@@ -634,6 +678,7 @@ export class WaveEditor {
   }
 
   zoomBy(k) {
+    if (this.viewId) return; // a view fits each window to the width
     const max = 10_000_000 / Math.max(1, this.doc.length) / 1.2;
     this.zoom = Math.min(Math.max(this.zoom * k, MIN_ZOOM), 400, max);
     this.renderStage();
@@ -646,7 +691,7 @@ export class WaveEditor {
    * the drawing is still wider than the scroller.
    */
   fit() {
-    if (!this.doc) return;
+    if (!this.doc || this.viewId) return;
     const width = (this.scroller.clientWidth || 800) - 32; // the sheet's margins
     const clamp = (z) => Math.max(MIN_ZOOM, Math.min(400, z));
     for (let i = 0; i < 3; i++) {
@@ -678,6 +723,25 @@ export class WaveEditor {
     return this.geo.lanes.find((l) => Math.abs(y - l.y) <= half) ?? null;
   }
 
+  /**
+   * One window of a drawn view, as the timeline geometry the hits, drags and overlay use:
+   * the runtime's panel lanes and edges (page coordinates) and its tick-to-x mapping.
+   */
+  panelGeo(panel) {
+    const m = panel.tickToX;
+    return { panel, left: m.xAtOrigin, from: m.origin, pixelsPerTick: m.pixelsPerTick, laneHeight: panel.layout.laneHeight, lanes: panel.lanes, width: this.viewLayout.width, height: this.viewLayout.height, minT: panel.from, maxT: panel.to };
+  }
+
+  /** The window panel at a canvas y (its title row included). */
+  panelAt(y) {
+    return this.viewLayout?.panels.find((p) => y >= p.box.y && y <= p.box.y + p.box.height) ?? null;
+  }
+
+  /** The runtime SVG group of a window panel: hits are scoped to it, since data repeats per window. */
+  panelGroup(panel) {
+    return this.sheet.querySelector(`[data-role="waveform-panel"][data-window="${CSS.escape(panel.id)}"]`) ?? this.sheet;
+  }
+
   snapTime(raw, invert = false) {
     let level = this.snap === 'bit' && this.doc.grid ? 'bit' : 'tick';
     if (invert && this.doc.grid) level = level === 'bit' ? 'tick' : 'bit';
@@ -697,9 +761,25 @@ export class WaveEditor {
   hit(e) {
     const r = this.canvas.getBoundingClientRect();
     const x = e.clientX - r.left, y = e.clientY - r.top;
+    let root = this.sheet;
+    if (this.viewLayout) {
+      // A drag stays in the window it started in; otherwise the window under the pointer.
+      const panel = (this.drag?.panelId != null && this.viewLayout.panels.find((p) => p.id === this.drag.panelId)) || this.panelAt(y);
+      if (!panel) return { x, y };
+      if (!this.drag && (panel.invalid || y < panel.bodyBox.y)) return { x, y, window: panel.id };
+      this.geo = this.panelGeo(panel);
+      root = this.panelGroup(panel);
+    }
     if (!this.geo) return { x, y };
     // The pinned axis covers what scrolled under it; a pinned name selects its signal.
     const pin = e.target?.closest?.('.wv-pin');
+    if (pin === this.pinAxis && this.geo) {
+      // The pinned annotation row: its markers stay selectable (sheet y = offset in the pin).
+      const py = e.clientY - pin.getBoundingClientRect().top;
+      for (const m of this.geo.markerAnnotations ?? [])
+        for (const b of [m.barBox, m.flagBox, m.captionBox])
+          if (b && x >= b.x - 2 && x <= b.x + b.width + 2 && py >= b.y - 2 && py <= b.y + b.height + 2) return { x, y, marker: m.id };
+    }
     if (pin && pin !== this.pinNames) return { x, y };
     if (pin) {
       const lane = this.laneAt(y);
@@ -707,15 +787,25 @@ export class WaveEditor {
     }
     const linkIndex = (g) => (this.doc.links ?? []).findIndex((l) => l.from === g.dataset.fromEdge && l.to === g.dataset.toEdge);
     const PAD = 4;
-    for (const part of this.sheet.querySelectorAll('[data-link] [data-role="link-label"], [data-link] [data-role="delay-dimension"]')) {
+    for (const part of root.querySelectorAll('[data-link] [data-role="link-label"], [data-link] [data-role="delay-dimension"]')) {
       const b = part.getBoundingClientRect();
       if (e.clientX >= b.left - PAD && e.clientX <= b.right + PAD && e.clientY >= b.top - PAD && e.clientY <= b.bottom + PAD) {
-        const index = linkIndex(part.closest('[data-link]'));
+        // Labels sit close to curves: another link's stroke right under the pointer wins over
+        // this label's padded box (the label's own text, drawn on top, still wins).
+        const top = document.elementsFromPoint(e.clientX, e.clientY).find((el) => root.contains(el) && el.closest('[data-link]'));
+        const stroke = top && ['link-path', 'link-arrow'].includes(top.dataset.role) ? top.closest('[data-link]') : null;
+        const index = linkIndex(stroke && stroke !== part.closest('[data-link]') ? stroke : part.closest('[data-link]'));
         if (index >= 0) return { x, y, link: index };
       }
     }
+    // The annotation row under the axis: a span's bar, a point's flag or a caption selects its
+    // marker (runtime boxes; the window's own copies in a view).
+    const annotations = this.geo.panel ? this.geo.panel.markerAnnotations : this.geo.markerAnnotations;
+    for (const m of annotations ?? [])
+      for (const b of [m.barBox, m.flagBox, m.captionBox])
+        if (b && x >= b.x - 2 && x <= b.x + b.width + 2 && y >= b.y - 2 && y <= b.y + b.height + 2) return { x, y, marker: m.id };
     const lane = this.laneAt(y);
-    const t = this.tAt(x);
+    const t = Math.max(this.geo.minT ?? -Infinity, Math.min(this.geo.maxT ?? Infinity, this.tAt(x)));
     if (lane && x >= this.geo.left) {
       let edge = null, best = EDGE_HIT + 1;
       for (const ed of lane.edges) {
@@ -725,7 +815,7 @@ export class WaveEditor {
       if (edge) {
         // An arc crossing this lane: the stroke right under the pointer wins over a nearby
         // transition, unless that transition is one of the link's own ends (kept draggable).
-        const g = document.elementsFromPoint(e.clientX, e.clientY).find((el) => this.sheet.contains(el) && el.closest('[data-link]'))?.closest('[data-link]');
+        const g = document.elementsFromPoint(e.clientX, e.clientY).find((el) => root.contains(el) && el.closest('[data-link]'))?.closest('[data-link]');
         if (g && edge.id !== g.dataset.fromEdge && edge.id !== g.dataset.toEdge) {
           const index = linkIndex(g);
           if (index >= 0) return { x, y, link: index };
@@ -736,7 +826,7 @@ export class WaveEditor {
     // Link strokes are thin: look a few pixels around the pointer.
     for (const [dx, dy] of [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]])
       for (const el of document.elementsFromPoint(e.clientX + dx, e.clientY + dy)) {
-        if (!this.sheet.contains(el)) continue;
+        if (!root.contains(el)) continue;
         const g = el.closest('[data-link]');
         if (g) {
           const index = linkIndex(g);
@@ -744,9 +834,10 @@ export class WaveEditor {
         }
       }
     for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
-      if (!this.sheet.contains(el)) continue;
+      if (!root.contains(el)) continue;
       const marker = el.closest('[data-marker]');
-      if (marker && (el.tagName === 'text' || (el.tagName === 'path' && !lane))) return { x, y, marker: marker.dataset.marker };
+      // A caption may wrap into tspans; any of its text selects the marker.
+      if (marker && (el.closest('text') || (el.tagName === 'path' && !lane))) return { x, y, marker: marker.dataset.marker };
     }
     if (!lane) return { x, y };
     if (x < this.geo.left) return { x, y, label: lane.id };
@@ -763,22 +854,24 @@ export class WaveEditor {
       else this.notify('Click a transition to link to, or press Escape.');
       return;
     }
+    if (hit.window) return this.select({ type: 'window', viewId: this.viewId, windowId: hit.window });
     if (hit.link != null) return this.select({ type: 'link', index: hit.link });
     if (hit.marker) return this.select({ type: 'marker', id: hit.marker });
     if (hit.label) return this.select({ type: 'signal', signalId: hit.label });
     if (!hit.lane) return this.select(null);
     this.canvas.setPointerCapture(e.pointerId);
+    const panelId = this.geo?.panel?.id ?? null;
     if (hit.edge) {
-      this.drag = { kind: 'edge', edge: hit.edge, to: hit.edge.t, moved: false };
+      this.drag = { kind: 'edge', edge: hit.edge, to: hit.edge.t, moved: false, panelId };
       this.select({ type: 'edge', ...hit.edge });
     } else {
       const a = Math.min(this.doc.length - 1, Math.max(0, Math.floor(hit.t)));
-      this.drag = { kind: 'range', signalId: hit.lane, a, b: a + 1, moved: false, t: hit.t };
+      this.drag = { kind: 'range', signalId: hit.lane, a, b: a + 1, moved: false, t: hit.t, panelId };
     }
   }
 
   pointerMove(e) {
-    if (!this.doc || !this.geo) return;
+    if (!this.doc || !(this.geo || this.viewLayout)) return;
     const hit = this.hit(e);
     this.hover = hit.lane != null || hit.edge ? { t: Math.max(0, Math.min(this.doc.length, hit.t ?? 0)), lane: hit.lane } : null;
     this.canvas.classList.toggle('over-edge', Boolean(hit.edge) || this.drag?.kind === 'edge');
@@ -821,7 +914,7 @@ export class WaveEditor {
     if (d.kind === 'range') {
       if (d.moved) return this.select({ type: 'range', signalId: d.signalId, from: d.a, to: d.b });
       // A click selects the value segment under the pointer.
-      const lane = this.geo.lanes.find((l) => l.id === d.signalId);
+      const lane = this.geo?.lanes.find((l) => l.id === d.signalId);
       const seg = lane?.segments.find((s) => d.t >= s.from && d.t < s.to) ?? lane?.segments.at(-1);
       if (seg) this.select({ type: 'range', signalId: d.signalId, from: seg.from, to: Math.max(seg.to, seg.from + 1) });
     }
@@ -919,6 +1012,8 @@ export class WaveEditor {
       if (this.apply([{ op: 'setMarkers', markers }], 'Removed the marker.')) this.select(null);
     } else if (s.type === 'edge') this.removeEdge(s);
     else if (s.type === 'signal') this.removeSignal(s.signalId);
+    else if (s.type === 'window') this.removeWindow(s.viewId, s.windowId);
+    else if (s.type === 'view') this.removeView(s.viewId);
   }
 
   /** Removes a transition by holding the previous value through the next one. */
@@ -939,18 +1034,19 @@ export class WaveEditor {
     let n = this.doc.signals.length + 1;
     while (used.has(`sig${n}`)) n++;
     const id = `sig${n}`;
-    if (this.apply([{ op: 'setSignal', signal: { id, label: width > 1 ? `Bus ${n}` : `Signal ${n}`, width, changes: [[0, 0]] } }], `Added ${id}.`)) this.select({ type: 'signal', signalId: id });
+    // Views hide signals, never list them: a new signal shows in every window until hidden.
+    const message = this.doc.views?.length ? `Added ${id}. It shows in every window; uncheck windows under Shown in windows.` : `Added ${id}.`;
+    if (this.apply([{ op: 'setSignal', signal: { id, label: width > 1 ? `Bus ${n}` : `Signal ${n}`, width, changes: [[0, 0]] } }], message)) this.select({ type: 'signal', signalId: id });
   }
 
   removeSignal(id) {
     const lane = this.signal(id);
     const names = new Set(lane.changes.map((c) => c[2]).filter(Boolean));
     const dropped = (this.doc.links ?? []).filter((l) => names.has(l.from) || names.has(l.to)).length;
-    if (this.replace((d) => {
-      d.signals = d.signals.filter((s) => s.id !== id);
-      if (d.links) d.links = d.links.filter((l) => !names.has(l.from) && !names.has(l.to));
-    }, `Removed ${lane.label ?? id}${dropped ? ` and ${plural(dropped, 'link')}` : ''}.`))
-      this.select(null);
+    // removeSignal also drops the signal from every window's hide list; its links go first.
+    const ops = dropped ? [{ op: 'setLinks', links: this.doc.links.filter((l) => !names.has(l.from) && !names.has(l.to)) }] : [];
+    ops.push({ op: 'removeSignal', signalId: id });
+    if (this.apply(ops, `Removed ${lane.label ?? id}${dropped ? ` and ${plural(dropped, 'link')}` : ''}.`)) this.select(null);
   }
 
   moveSignal(id, delta) {
@@ -965,13 +1061,56 @@ export class WaveEditor {
     const lane = this.signal(id);
     if (key === 'id') {
       if (value === id) return;
-      if (this.replace((d) => (d.signals.find((s) => s.id === id).id = value))) this.select({ type: 'signal', signalId: value });
+      // renameSignal also renames the signal in every window's hide list.
+      if (this.apply([{ op: 'renameSignal', signalId: id, name: value }])) this.select({ type: 'signal', signalId: value });
       return;
     }
     const next = structuredClone(lane);
     if (value === '' || value === undefined) delete next[key];
     else next[key] = value;
     this.apply([{ op: 'setSignal', signal: next }]);
+  }
+
+  /** A new id from a base: base1, base2… unused in `taken`. */
+  newId(base, taken) {
+    let n = taken.size + 1;
+    while (taken.has(`${base}${n}`)) n++;
+    return `${base}${n}`;
+  }
+
+  /** A new view with one window over the whole capture (every signal shown). */
+  addView() {
+    const id = this.newId('view', new Set((this.doc.views ?? []).map((v) => v.id)));
+    const view = { id, label: `View ${id.slice(4)}`, windows: [{ id: 'w1', from: 0, to: this.doc.length, label: 'Whole capture' }] };
+    if (this.apply([{ op: 'setView', view }], `Added ${id}. Add windows for the stretches to show.`)) this.select({ type: 'view', viewId: id });
+  }
+
+  /** A new window: the selected range (or the selected window's range, or the whole capture). */
+  addWindow(viewId) {
+    const view = this.viewById(viewId);
+    const id = this.newId('w', new Set(view.windows.map((w) => w.id)));
+    const s = this.sel;
+    const at = s?.type === 'range' ? s : s?.type === 'window' ? this.windowById(s.viewId, s.windowId) : null;
+    const window = { id, from: at?.from ?? 0, to: at?.to ?? this.doc.length, label: `Window ${id.slice(1)}` };
+    if (this.apply([{ op: 'setWindow', viewId, window }], `Added window ${id}.`)) this.select({ type: 'window', viewId, windowId: id });
+  }
+
+  removeView(viewId) {
+    if (this.apply([{ op: 'removeView', viewId }], `Removed view ${viewId}.`)) this.select(null);
+  }
+
+  removeWindow(viewId, windowId) {
+    if (this.viewById(viewId).windows.length < 2) return this.notify('A view needs at least one window; remove the view instead.', 'error');
+    if (this.apply([{ op: 'removeWindow', viewId, windowId }], `Removed window ${windowId}.`)) this.select({ type: 'view', viewId });
+  }
+
+  /** Moves an item in an id list by delta: the permutation reorderViews / reorderWindows take. */
+  moved(ids, id, delta) {
+    const i = ids.indexOf(id), j = i + delta;
+    if (j < 0 || j >= ids.length) return null;
+    const out = [...ids];
+    out.splice(j, 0, ...out.splice(i, 1));
+    return out;
   }
 
   addMarker() {
@@ -1053,10 +1192,22 @@ export class WaveEditor {
             { class: 'small', ariaLabel: 'Link drawing', fidKey: 'link-route' },
           )
         : null,
-      iconButton('minus', 'Zoom out (−)', () => this.zoomBy(1 / 1.5)),
-      h('span', { class: 'wv-zoom' }, `${+this.zoom.toFixed(this.zoom < 1 ? 2 : 1)} px/tick`),
-      iconButton('plus', 'Zoom in (+)', () => this.zoomBy(1.5)),
-      iconButton('fit', 'Fit the whole waveform (Shift+1)', () => this.fit()),
+      this.doc.views?.length
+        ? select(
+            [{ value: '', label: 'Timeline' }, ...this.doc.views.map((v) => ({ value: v.id, label: v.label || v.id }))],
+            this.viewId ?? '',
+            (v) => this.showView(v || null),
+            { fidKey: 'wave-view', ariaLabel: 'What the canvas shows', class: 'small wv-view-select' },
+          )
+        : null,
+      ...(this.viewId
+        ? [h('span', { class: 'wv-zoom', title: 'Each window of the view fits the width of the canvas' }, 'Fit width')]
+        : [
+            iconButton('minus', 'Zoom out (−)', () => this.zoomBy(1 / 1.5)),
+            h('span', { class: 'wv-zoom' }, `${+this.zoom.toFixed(this.zoom < 1 ? 2 : 1)} px/tick`),
+            iconButton('plus', 'Zoom in (+)', () => this.zoomBy(1.5)),
+            iconButton('fit', 'Fit the whole waveform (Shift+1)', () => this.fit()),
+          ]),
       button('Marker', () => this.addMarker(), { variant: 'ghost', icon: 'plus', title: 'Add a marker at the selection' }),
       this.returnTo ? button('Send to Story editor', () => this.sendToStory(), { variant: 'primary', icon: 'enter', title: `Put this waveform back into ${this.returnTo.label}` }) : null,
     );
@@ -1073,18 +1224,29 @@ export class WaveEditor {
       const options = this.viewOptions();
       const key = JSON.stringify(options);
       if (doc !== this.drawn?.doc || key !== this.drawn?.key) {
-        this.geo = layoutWaveform(doc, options);
-        this.sheet.innerHTML = renderWaveformSvg(doc, options);
+        if (options.view) {
+          // The runtime stacks the windows; the page paints its layout without recomputing it.
+          this.viewLayout = layoutWaveform(doc, options);
+          this.geo = null;
+          this.sheet.innerHTML = renderWaveformLayoutSvg(this.viewLayout, ID_PREFIX);
+        } else {
+          this.viewLayout = null;
+          this.geo = layoutWaveform(doc, options);
+          this.sheet.innerHTML = renderWaveformSvg(doc, options);
+        }
         this.drawn = { doc, key };
       }
       this.stageError = null;
     } catch (error) {
       this.drawn = null;
       this.stageError = error.message;
-      this.sheet.replaceChildren(h('p', { class: 'wv-error' }, `This view cannot be drawn: ${error.message} Zoom out or in to change the grid.`));
+      const hint = this.viewId ? 'Widen the window, hide lanes, or switch to the Timeline.' : 'Zoom out or in to change the grid.';
+      this.sheet.replaceChildren(h('p', { class: 'wv-error' }, `This view cannot be drawn: ${error.message} ${hint}`));
       this.geo = null;
+      this.viewLayout = null;
     }
-    const w = this.geo?.width ?? 400, hgt = this.geo?.height ?? 120;
+    const size = this.viewLayout ?? this.geo;
+    const w = size?.width ?? 400, hgt = size?.height ?? 120;
     this.canvas.style.width = w + 'px';
     this.canvas.style.height = hgt + 'px';
     this.overlay.setAttribute('width', w);
@@ -1117,17 +1279,27 @@ export class WaveEditor {
     const names = [...svg.querySelectorAll('[data-role="signal-label"], [data-role="signal-description"]')].map((t) => t.cloneNode(true));
     for (const t of names) t.removeAttribute('clip-path');
     this.pinNames.replaceChildren(crop(g.left - 8, g.height, names));
+    // The axis and the annotation row under it stay in view together (marker boundary lines
+    // are cut at the row's bottom edge).
+    const axisHeight = this.axisHeight();
     const axis = svg.cloneNode(true);
-    axis.setAttribute('height', AXIS_HEIGHT);
-    axis.setAttribute('viewBox', `0 0 ${g.width} ${AXIS_HEIGHT}`);
-    for (const el of axis.querySelectorAll('defs, [data-role="waveform-lane"], [data-link], [data-marker], [id]')) el.remove();
+    axis.setAttribute('height', axisHeight);
+    axis.setAttribute('viewBox', `0 0 ${g.width} ${axisHeight}`);
+    for (const el of axis.querySelectorAll('defs, [data-role="waveform-lane"], [data-link], [id]')) el.remove();
     this.pinAxis.replaceChildren(axis);
     const unit = [...svg.querySelectorAll(':scope > text')].find((t) => t.getAttribute('data-role') !== 'waveform-title');
-    this.pinCorner.replaceChildren(crop(g.left - 8, AXIS_HEIGHT, unit ? [unit.cloneNode(true)] : []));
+    this.pinCorner.replaceChildren(crop(g.left - 8, axisHeight, unit ? [unit.cloneNode(true)] : []));
+  }
+
+  /** Height of the pinned axis: the time axis and the runtime's annotation row. */
+  axisHeight() {
+    const row = this.geo?.annotationRow?.box;
+    return row ? Math.ceil(row.y + row.height) : AXIS_HEIGHT;
   }
 
   updatePins() {
-    if (!this.geo || !this.drawn) return this.canvas.classList.remove('pin-x', 'pin-y');
+    // A view fits the width and carries an axis per window: nothing to pin.
+    if (!this.geo || !this.drawn || this.viewLayout) return this.canvas.classList.remove('pin-x', 'pin-y');
     if (this.pinned !== this.drawn) this.buildPins();
     const c = this.canvas.getBoundingClientRect(), s = this.scroller.getBoundingClientRect();
     this.canvas.classList.toggle('pin-x', c.left < s.left - 0.5);
@@ -1157,25 +1329,36 @@ export class WaveEditor {
       return n;
     };
     const parts = [];
-    if (g) {
+    // A view repeats a signal in every window that shows it: mark it in each, within its range.
+    const geos = this.viewLayout ? this.viewLayout.panels.filter((p) => !p.invalid).map((p) => this.panelGeo(p)) : g ? [g] : [];
+    const s = this.sel;
+    for (const g of geos) {
+      const x = (t) => g.left + (t - g.from) * g.pixelsPerTick;
+      const lo = g.minT ?? -Infinity, hi = g.maxT ?? Infinity;
       const laneOf = (id) => g.lanes.find((l) => l.id === id);
       const band = (id, from, to, cls) => {
         const lane = laneOf(id);
-        if (lane) parts.push(el('rect', { class: cls, x: this.x(from), y: lane.y - g.laneHeight / 2 + 4, width: Math.max(2, this.x(to) - this.x(from)), height: g.laneHeight - 8, rx: 3 }));
+        const a = Math.max(from, lo), b = Math.min(to, hi);
+        if (lane && b > a) parts.push(el('rect', { class: cls, x: x(a), y: lane.y - g.laneHeight / 2 + 4, width: Math.max(2, x(b) - x(a)), height: g.laneHeight - 8, rx: 3 }));
       };
       const edgeMark = (edge, cls) => {
         const lane = laneOf(edge.signalId);
-        if (lane) parts.push(el('rect', { class: cls, x: this.x(edge.t) - 3, y: lane.y - g.laneHeight / 2 + 2, width: 6, height: g.laneHeight - 4, rx: 2 }));
+        if (lane && edge.t >= lo && edge.t <= hi) parts.push(el('rect', { class: cls, x: x(edge.t) - 3, y: lane.y - g.laneHeight / 2 + 2, width: 6, height: g.laneHeight - 4, rx: 2 }));
       };
-      const s = this.sel;
       if (this.drag?.kind === 'range' && this.drag.moved) band(this.drag.signalId, this.drag.a, this.drag.b, 'wv-range');
       else if (s?.type === 'range') band(s.signalId, s.from, s.to, 'wv-range');
       if (s?.type === 'signal') {
         const lane = laneOf(s.signalId);
-        if (lane) parts.push(el('rect', { class: 'wv-lane-sel', x: 2, y: lane.y - g.laneHeight / 2 + 1, width: g.width - 4, height: g.laneHeight - 2, rx: 4 }));
+        const x0 = g.panel ? g.panel.box.x : 0, w0 = g.panel ? g.panel.box.width : g.width;
+        if (lane) parts.push(el('rect', { class: 'wv-lane-sel', x: x0 + 2, y: lane.y - g.laneHeight / 2 + 1, width: w0 - 4, height: g.laneHeight - 2, rx: 4 }));
       }
       if (s?.type === 'edge') edgeMark(this.drag?.kind === 'edge' ? { ...s, t: this.drag.to } : s, 'wv-edge-sel');
       if (this.linkFrom) edgeMark(this.linkFrom, 'wv-edge-link');
+    }
+    // A selected window: its whole panel.
+    if (this.viewLayout && s?.type === 'window' && s.viewId === this.viewId) {
+      const p = this.viewLayout.panels.find((x) => x.id === s.windowId);
+      if (p) parts.push(el('rect', { class: 'wv-window-sel', x: p.box.x + 1, y: p.box.y + 1, width: p.box.width - 2, height: p.box.height - 2, rx: 6 }));
     }
     this.overlay.replaceChildren(...parts);
   }
@@ -1253,9 +1436,36 @@ export class WaveEditor {
         'div',
         { class: 'rows story-rows' },
         (this.doc.markers ?? []).length
-          ? this.doc.markers.map((m) => row(s?.type === 'marker' && s.id === m.id, () => this.select({ type: 'marker', id: m.id }), icon('target', 14), h('span', { class: 'row-label' }, m.label || m.id), h('span', { class: 'count' }, m.t != null ? String(m.t) : `${m.from}–${m.to}`)))
+          ? this.doc.markers.map((m) => row(s?.type === 'marker' && s.id === m.id, () => this.select({ type: 'marker', id: m.id }), icon('target', 14), h('span', { class: 'row-label', title: m.description ? `${m.label || m.id} — ${m.description}` : undefined }, m.label || m.id), h('span', { class: 'count' }, m.t != null ? String(m.t) : `${m.from}–${m.to}`)))
           : h('p', { class: 'insp-hint wv-empty' }, 'Marker in the canvas head adds one at the selection.'),
       ),
+      h('h3', { class: 'wv-list-head' }, 'Views'),
+      h(
+        'div',
+        { class: 'rows story-rows' },
+        ...(this.doc.views ?? []).flatMap((v, vi) => [
+          row(
+            s?.type === 'view' && s.viewId === v.id,
+            () => this.select({ type: 'view', viewId: v.id }),
+            icon('layers', 14),
+            h('span', { class: 'row-label', title: v.description || undefined }, v.label || v.id),
+            this.viewId === v.id ? h('span', { class: 'story-tag' }, 'shown') : null,
+            problemAt(`views[${vi}]`) ? h('span', { class: 'story-warn' }, icon('warn', 12)) : null,
+          ),
+          ...v.windows.map((w, wi) =>
+            row(
+              s?.type === 'window' && s.viewId === v.id && s.windowId === w.id,
+              () => this.select({ type: 'window', viewId: v.id, windowId: w.id }),
+              h('span', { class: 'story-n wv-window-n' }, String(wi + 1)),
+              h('span', { class: 'row-label', title: w.description || undefined }, w.label || w.id),
+              h('span', { class: 'count' }, `${w.from}–${w.to}`),
+              problemAt(`views[${vi}].windows[${wi}]`) ? h('span', { class: 'story-warn' }, icon('warn', 12)) : null,
+            ),
+          ),
+        ]),
+        (this.doc.views ?? []).length ? null : h('p', { class: 'insp-hint wv-empty' }, 'A view shows chosen stretches of time as stacked windows, each with its own lanes. The data is not changed.'),
+      ),
+      h('div', { class: 'insp-actions' }, button('Add view', () => this.addView(), { icon: 'plus', variant: 'ghost' })),
       this.problems.length
         ? h('div', { class: 'wv-problems' }, h('h3', { class: 'wv-list-head' }, 'Problems'), ...this.problems.map((p) => h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` ${p.path}: ${p.message}`)))
         : null,
@@ -1355,7 +1565,12 @@ export class WaveEditor {
           field('Color', textInput({ value: sig.style?.color ?? '', placeholder: '#2457d6', fidKey: 's-color', mono: true, commit: (v) => this.setSignalField(sig.id, 'style', v.trim() ? { color: v.trim() } : '') })),
         ),
       );
+      if (this.doc.views?.length) sections.push(this.signalWindowsSection(sig));
       if (sig.width === 1 && this.doc.grid) sections.push(this.encodeSection(sig));
+    } else if (s.type === 'view') {
+      sections.push(...this.viewSections(this.viewById(s.viewId), title));
+    } else if (s.type === 'window') {
+      sections.push(...this.windowSections(this.viewById(s.viewId), this.windowById(s.viewId, s.windowId), title));
     } else if (s.type === 'edge') {
       const sig = this.signal(s.signalId);
       const before = this.valueAt(s.signalId, s.t - 1), after = this.valueAt(s.signalId, s.t);
@@ -1417,7 +1632,8 @@ export class WaveEditor {
         h(
           'div',
           { class: 'insp-section stack' },
-          field('Label', textInput({ value: m.label ?? '', fidKey: 'm-label', commit: (v) => edit({ label: v }) })),
+          field('Label', textInput({ value: m.label ?? '', fidKey: 'm-label', commit: (v) => edit({ label: v }) }), { hint: 'Drawn on the annotation row, one line; keep it short.' }),
+          field('Description', textInput({ value: m.description ?? '', placeholder: 'What this marks', fidKey: 'm-description', commit: (v) => this.apply([{ op: 'setMarkerDescription', markerId: m.id, description: v.trim() || null }]) }), { hint: 'Not drawn: a tooltip on the marker.' }),
           m.t != null
             ? field('Time', num(m.t, 'm-t', 'Marker time', (v) => edit({ t: int(v, 'Time') })))
             : h('div', { class: 'grid2' }, field('From', num(m.from, 'm-from', 'Span start', (v) => edit({ from: int(v, 'From') }))), field('To', num(m.to, 'm-to', 'Span end', (v) => edit({ to: int(v, 'To') })))),
@@ -1425,6 +1641,142 @@ export class WaveEditor {
       );
     }
     replaceKeepingFocus(this.editBody, ...sections);
+  }
+
+  /** Which windows of which views show this signal (views hide, never list, signals). */
+  signalWindowsSection(sig) {
+    return h(
+      'div',
+      { class: 'insp-section stack' },
+      h('div', { class: 'insp-section-head' }, h('h3', 'Shown in windows')),
+      h('p', { class: 'insp-hint' }, 'Uncheck a window to hide this lane there. New signals show in every window.'),
+      ...this.doc.views.map((v) =>
+        h(
+          'div',
+          { class: 'story-wf-group' },
+          h('div', { class: 'story-wf-label' }, v.label || v.id),
+          h(
+            'div',
+            { class: 'story-wave-rows' },
+            v.windows.map((w) =>
+              checkbox(`${w.label || w.id} · ${w.from}–${w.to}`, !(w.hide ?? []).includes(sig.id), (on) => this.apply([{ op: on ? 'showSignal' : 'hideSignal', viewId: v.id, windowId: w.id, signalId: sig.id }]), {
+                fidKey: `s-win-${v.id}-${w.id}`,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /** A view: its name, its windows in order, and whether the canvas shows it. */
+  viewSections(view, title) {
+    const ids = this.doc.views.map((v) => v.id);
+    title(view.label || view.id, `View · ${plural(view.windows.length, 'window')}`,
+      iconButton('more', 'View actions', (e) =>
+        showMenu(
+          e.currentTarget,
+          [
+            { label: 'Move up', icon: 'up', disabled: !this.moved(ids, view.id, -1), action: () => this.apply([{ op: 'reorderViews', ids: this.moved(ids, view.id, -1) }]) },
+            { label: 'Move down', icon: 'down', disabled: !this.moved(ids, view.id, 1), action: () => this.apply([{ op: 'reorderViews', ids: this.moved(ids, view.id, 1) }]) },
+            '-',
+            { label: 'Delete view', icon: 'trash', danger: true, action: () => this.removeView(view.id) },
+          ],
+          { label: 'View actions', align: 'right' },
+        ),
+      ),
+    );
+    const vi = this.doc.views.indexOf(view);
+    return [
+      h(
+        'div',
+        { class: 'insp-section stack' },
+        h('div', { class: 'insp-actions' },
+          this.viewId === view.id
+            ? button('Show the timeline', () => this.showView(null), { variant: 'ghost', icon: 'enter' })
+            : button('Show this view', () => this.showView(view.id), { variant: 'primary', icon: 'enter' }),
+        ),
+        field('ID', textInput({ value: view.id, fidKey: 'v-id', mono: true, commit: (v) => v.trim() !== view.id && this.apply([{ op: 'renameView', viewId: view.id, name: v.trim() }]) && this.select({ type: 'view', viewId: v.trim() }) }), { hint: 'Story chapters refer to the view by this ID.' }),
+        field('Label', textInput({ value: view.label ?? '', placeholder: view.id, fidKey: 'v-label', commit: (v) => this.apply([{ op: 'updateView', viewId: view.id, patch: { label: v.trim() || null } }]) })),
+        field('Description', textInput({ value: view.description ?? '', fidKey: 'v-description', commit: (v) => this.apply([{ op: 'updateView', viewId: view.id, patch: { description: v.trim() || null } }]) })),
+      ),
+      h(
+        'div',
+        { class: 'insp-section' },
+        h('div', { class: 'insp-section-head' }, h('h3', 'Windows'), h('span', { class: 'count' }, String(view.windows.length))),
+        h('p', { class: 'insp-hint' }, 'Drawn top to bottom, each fitted to the width. Windows may overlap; a link shows in every window that holds both its ends.'),
+        ...view.windows.map((w, wi) =>
+          h('button', { type: 'button', class: 'row story-row', onclick: () => this.select({ type: 'window', viewId: view.id, windowId: w.id }) },
+            h('span', { class: 'story-n' }, String(wi + 1)),
+            h('span', { class: 'row-label' }, w.label || w.id),
+            h('span', { class: 'count' }, `${w.from}–${w.to}`),
+            this.problems.some((p) => p.path.startsWith(`views[${vi}].windows[${wi}]`)) ? h('span', { class: 'story-warn' }, icon('warn', 12)) : null,
+          ),
+        ),
+        h('div', { class: 'insp-actions' }, button('Add window', () => this.addWindow(view.id), { icon: 'plus', variant: 'ghost', title: 'Over the selected range, or the whole capture' })),
+      ),
+    ];
+  }
+
+  /** A window: its range and name, and the lanes it shows. */
+  windowSections(view, win, title) {
+    const ids = view.windows.map((w) => w.id);
+    const vi = this.doc.views.indexOf(view), wi = view.windows.indexOf(win);
+    const int = (v, what) => {
+      const n = Number(v);
+      if (!Number.isSafeInteger(n)) throw new Error(`${what} must be a whole number of ticks.`);
+      return n;
+    };
+    const update = (patch) => this.apply([{ op: 'updateWindow', viewId: view.id, windowId: win.id, patch }]);
+    const hidden = new Set(win.hide ?? []);
+    const known = new Set(this.doc.signals.map((x) => x.id));
+    const linkCount = this.viewLayout?.linkPanels?.filter((l) => l.windows.includes(win.id)).length;
+    title(win.label || win.id, `${view.label || view.id} · ticks ${win.from}–${win.to}`,
+      iconButton('more', 'Window actions', (e) =>
+        showMenu(
+          e.currentTarget,
+          [
+            { label: 'Move up', icon: 'up', disabled: !this.moved(ids, win.id, -1), action: () => this.apply([{ op: 'reorderWindows', viewId: view.id, ids: this.moved(ids, win.id, -1) }]) },
+            { label: 'Move down', icon: 'down', disabled: !this.moved(ids, win.id, 1), action: () => this.apply([{ op: 'reorderWindows', viewId: view.id, ids: this.moved(ids, win.id, 1) }]) },
+            '-',
+            { label: 'Delete window', icon: 'trash', danger: true, disabled: ids.length < 2, action: () => this.removeWindow(view.id, win.id) },
+          ],
+          { label: 'Window actions', align: 'right' },
+        ),
+      ),
+    );
+    return [
+      h(
+        'div',
+        { class: 'insp-section stack' },
+        h('div', { class: 'grid2' },
+          field('From', textInput({ type: 'number', value: String(win.from), fidKey: 'win-from', ariaLabel: 'Window from tick', commit: (v) => update({ from: int(v, 'From') }) })),
+          field('To', textInput({ type: 'number', value: String(win.to), fidKey: 'win-to', ariaLabel: 'Window to tick', commit: (v) => update({ to: int(v, 'To') }) })),
+        ),
+        field('ID', textInput({ value: win.id, fidKey: 'win-id', mono: true, commit: (v) => v.trim() !== win.id && this.apply([{ op: 'renameWindow', viewId: view.id, windowId: win.id, name: v.trim() }]) && this.select({ type: 'window', viewId: view.id, windowId: v.trim() }) }), { hint: 'Story steps focus a window by this ID.' }),
+        field('Label', textInput({ value: win.label ?? '', placeholder: win.id, fidKey: 'win-label', commit: (v) => update({ label: v.trim() || null }) }), { hint: 'The title of its panel, for example a stage name.' }),
+        field('Description', textInput({ value: win.description ?? '', fidKey: 'win-description', commit: (v) => update({ description: v.trim() || null }) })),
+        linkCount != null ? h('p', { class: 'insp-hint' }, `${plural(linkCount, 'link')} drawn here.`) : null,
+        ...this.problems.filter((p) => p.path.startsWith(`views[${vi}].windows[${wi}]`)).map((p) => h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` ${p.message}`)),
+      ),
+      h(
+        'div',
+        { class: 'insp-section stack' },
+        h('div', { class: 'insp-section-head' }, h('h3', 'Lanes'), h('span', { class: 'count' }, `${this.doc.signals.filter((x) => !hidden.has(x.id)).length} / ${this.doc.signals.length}`)),
+        h('p', { class: 'insp-hint' }, 'Uncheck to hide a lane in this window. Lanes keep the signal order.'),
+        h(
+          'div',
+          { class: 'story-wave-rows' },
+          this.doc.signals.map((x) =>
+            checkbox(x.scope ? `${x.scope}/${x.label ?? x.id}` : (x.label ?? x.id), !hidden.has(x.id), (on) => this.apply([{ op: on ? 'showSignal' : 'hideSignal', viewId: view.id, windowId: win.id, signalId: x.id }]), { fidKey: `win-lane-${x.id}` }),
+          ),
+        ),
+        // Hidden ids that name no signal (a removed or renamed one): clear them here.
+        ...[...hidden].filter((id) => !known.has(id)).map((id) =>
+          h('p', { class: 'insp-hint story-problems' }, icon('warn', 12), ` Hides ${id}, which is not a signal. `, h('button', { type: 'button', class: 'link-btn', onclick: () => this.apply([{ op: 'showSignal', viewId: view.id, windowId: win.id, signalId: id }]) }, 'Clear')),
+        ),
+      ),
+    ];
   }
 
   rangeSection(s, sig) {

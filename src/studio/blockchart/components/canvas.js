@@ -152,8 +152,38 @@ export class Canvas extends CanvasBase {
   }
 
   click(hit, event) {
-    const sel = this.selectionFromHit(hit);
+    let sel = this.selectionFromHit(hit);
+    if (sel?.type === 'net' && sel.branch !== undefined && hit.tagName === 'path') sel = this.branchAt(sel, event);
     this.cb.select(sel, { additive: event.shiftKey && sel?.type === 'port' });
+  }
+
+  /**
+   * The Net branch under the pointer. Hit strokes are wide, so the topmost one may belong to a
+   * neighbouring branch: the branch whose drawn line is nearest wins. On a run that several
+   * branches draw (a shared trunk, a common rail, a reused receiver rail) the whole Net is
+   * selected rather than whichever branch is drawn last.
+   */
+  branchAt(sel, event) {
+    const L = this.layout;
+    if (!L) return sel;
+    const r = this.el.getBoundingClientRect();
+    const p = this.toLayout(event.clientX - r.left, event.clientY - r.top);
+    const dist = (c) => {
+      let best = Infinity;
+      for (const section of c.sections)
+        for (let i = 1; i < section.points.length; i++) {
+          const a = section.points[i - 1], b = section.points[i];
+          const dx = b.x - a.x, dy = b.y - a.y, len = dx * dx + dy * dy;
+          const t = len ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len)) : 0;
+          best = Math.min(best, Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)));
+        }
+      return best;
+    };
+    const branches = L.connections.filter((c) => c.connectionIndex === sel.index).map((c) => ({ c, d: dist(c) }));
+    if (branches.length < 2) return sel;
+    const nearest = Math.min(...branches.map((b) => b.d));
+    const near = branches.filter((b) => b.d <= nearest + 0.5);
+    return near.length > 1 ? { type: 'net', index: sel.index } : { type: 'net', index: sel.index, branch: near[0].c.branchIndex ?? 0 };
   }
 
   onDoubleClick(hit, sel) {

@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:blockflow:story:1",
+  "title": "Normalized Blockflow Story v1",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "blockflow-story"
+    },
+    "version": {
+      "const": 1
+    },
+    "title": {
+      "type": "string"
+    },
+    "diagram": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["name"]
+    },
+    "chapters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/chapter"
+      }
+    },
+    "diagrams": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/diagramEntry"
+      }
+    }
+  },
+  "not": {
+    "required": ["diagram", "diagrams"]
+  },
+  "additionalProperties": false,
+  "required": ["format", "version", "title", "chapters"],
+  "$defs": {
+    "diagramId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "diagramEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/diagramId"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": ["id", "name"],
+      "additionalProperties": false
+    },
+    "hop": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": ["event", "level", "data", "control"]
+        },
+        "badge": {
+          "type": "string"
+        },
+        "wires": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": ["kind", "wires"]
+    },
+    "note": {
+      "type": "object",
+      "properties": {
+        "module": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["module", "text"]
+    },
+    "step": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "scope": {
+          "const": true
+        },
+        "camera": {
+          "const": "all"
+        },
+        "hops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hop"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/note"
+          }
+        },
+        "waveform": {
+          "$ref": "#/$defs/waveformFocus"
+        }
+      },
+      "additionalProperties": false,
+      "required": ["title", "body", "hops"]
+    },
+    "chapter": {
+      "type": "object",
+      "properties": {
+        "diagram": {
+          "$ref": "#/$defs/diagramId"
+        },
+        "title": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/step"
+          }
+        },
+        "waveform": {
+          "$ref": "urn:blockflow:waveform:1"
+        },
+        "waveformViewId": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][\\w.-]*$",
+          "description": "Select an embedded waveform view. Unknown references are soft Story problems."
+        }
+      },
+      "additionalProperties": false,
+      "required": ["title", "steps"]
+    },
+    "waveformFocus": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "to": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "markers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "windowId": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][\\w.-]*$",
+          "description": "A window in this chapter's selected waveform view."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

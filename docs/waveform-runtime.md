@@ -4,7 +4,7 @@ Phase 1 implements integer-time waveforms in `schema/waveform.schema.json` and
 `src/lib/waveform/index.js`. The runtime owns normalization, validation, stored-state
 checks, editing, SVG geometry and VCD import. Claude owns the editor page and GUI
 acceptance. Story chapter embedding is covered by [Story runtime](story-runtime.md).
-The standalone [Waveform Agent Kit](waveform-agent-kit-readme.md) provides
+The standalone [Waveform CLI](waveform-cli-readme.md) provides
 waveform-edit.mjs for editing/rendering/VCD. WaveDrom remains a later phase.
 
 ## API
@@ -85,8 +85,8 @@ Duplicate links may describe the same pair and share its SVG selection identity.
 
 `DELAY_MISMATCH` reports actual target-minus-source time differing from delay.
 `BEYOND_LENGTH` reports changes and markers outside length. Every problem contains
-`{path,code,message}`. A cursor marker is `{id,t,label?}`; a span is
-`{id,from,to,label?}` with from < to. Markers do not create edge identities.
+`{path,code,message}`. A cursor marker is `{id,t,label?,description?}`; a span is
+`{id,from,to,label?,description?}` with from < to. Markers do not create edge identities.
 
 ## Grid labels
 
@@ -107,9 +107,17 @@ time-warp rules retain their existing meaning. encodeBits still uses a bit perio
 even if the grid prefix says T/C. VCD import does not synthesize a grid or label;
 it continues to import source-tick changes and timescale as before.
 
-## Signal and link descriptions
+## Signal, link and marker descriptions
 
-Signals and links optionally accept `description`, an XML-representable plain
+Marker descriptions are tooltip-only plain text, never sheet captions. The SVG
+`data-marker` group title holds the full label (or ID when absent), followed by
+the description on a new line. `waveformIndex.markers` retains descriptions.
+`{op:"setMarkerDescription",markerId,description}` targets an existing marker;
+`description:null` removes it. Missing IDs, unknown fields, invalid types and
+XML-invalid characters fail atomically without changing the source. `setMarkers`
+also supports the optional field. Labels containing `|` are never split.
+
+Signals, links and markers optionally accept `description`, an XML-representable plain
 string. Absent descriptions remain absent on normalization; no text/defaults are
 injected. Empty strings are supported. Existing setSignal/setLinks replacements
 and inspect/JSON/Story exports preserve supplied descriptions. Story waveformIndex
@@ -198,15 +206,15 @@ clipped to the segment. x/z have distinct labelled drawing.
 
 The vertical bounds have distinct purposes:
 
-| Geometry      | Included region                                                                                                                                                                |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `lanesBottom` | Lane area from `top` through the last lane's lower allocation edge, including grown local gutters. Excludes rail measurement footer rows, marker-label rows and bottom margin. |
-| `plotBottom`  | Tick-grid/span-shading extent: lane area plus rail measurement footer rows and 16px of plot padding. Excludes marker-label rows.                                               |
-| `height`      | Complete SVG sheet, including marker-label rows and bottom margin.                                                                                                             |
+| Geometry      | Included region                                                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `lanesBottom` | Lane area from `top` through the last lane's lower allocation edge, including grown local gutters. Excludes rail measurement footer rows, the annotation area above top and bottom margin. |
+| `plotBottom`  | Tick-grid extent: lane area plus rail measurement footer rows and 16px of plot padding. Includes no marker footer.                                                                         |
+| `height`      | Complete SVG sheet, including the annotation area above top and bottom margin.                                                                                                             |
 
 `lanesBottom` is the internal `laneAreaBottom`, not the last waveform stroke
 (which is at lane centre +/-12). An empty lane list has lanesBottom equal to top.
-Changing marker labels does not change lanesBottom or plotBottom. Use actual lane
+Captions do not affect plot width or time scale. A changed annotation-row count shifts lanesBottom and plotBottom by its reserved height. Use actual lane
 and gutter geometry; nominal laneHeight cannot recover grown bounds. Story exposes
 both bounds unchanged in waveformView. Consumers choose which bound to use.
 
@@ -307,11 +315,11 @@ keep their existing control-track index and control-point x rule; endpoint y cha
 follow the compacted lane spacing. APB uses at most two PENABLE/PREADY rows at 24px/tick and 7px/tick
 (currently one after final box compaction). This is layout geometry only, not a stored document change.
 SVG width grows only for actual annotations. On arc sheets, the right margin
-uses actual marker/label extents rather than a generic extra rail allowance.
+uses actual Link geometry rather than a generic extra rail allowance. Marker captions never add width.
 Fit still depends on the caller's viewport, name-column width and minimum zoom;
 the runtime cannot guarantee a sheet fits an arbitrarily narrow viewport. A rail link with delay has a dedicated measurement
 row below the lanes (36 pixels/row), since no free local track is guaranteed;
-marker label rows follow these measurements. The rail path retains the exterior
+marker annotation rows sit above the lanes, independently of these measurements. The rail path retains the exterior
 orthogonal topology and does not traverse that measurement row.
 
 `layoutWaveform` adds `gutters:[{index,top,bottom,trackCount,linkCount}]` and `linkRoutes`:
@@ -343,7 +351,7 @@ and deterministic for the same input/options. Existing explicit display limits a
 Link stroke/arrow/text use the dark orange accent #c2410c. Path width is 1.6px;
 dimensions remain 0.7px at 0.55 stroke opacity. Link text remains fully opaque.
 Text contrast exceeds 4.5:1 against white and the span's 20%-yellow-on-white fill.
-Link groups paint after markers, so span shading cannot tint/dim the link text.
+Link groups paint after marker boundary lines; spans never tint the lane area.
 Unlinked SVG bytes remain unchanged; linked SVGs intentionally change.
 
 The outer link group keeps data-link/data-from-edge/data-to-edge and adds data-route.
@@ -355,16 +363,45 @@ uses these final lane y values and SVG dimensions without recomputing layout.
 
 ### Marker labels and SVG identity
 
-Visible marker labels are sorted by displayed start (author order breaks ties).
-On arc sheets each receives a separate row, independent of zoom, so marker
-crowding cannot increase Fit height relative to the normal view. On other sheets
-labels take the first row with at least 8 pixels of horizontal clearance. This
-also handles nearby ticks and spans clipped to the same window boundary. Rows
-are 20 pixels apart; SVG height grows to fit without extending the signal plot.
-`layoutWaveform` exposes `plotBottom` and `markerLabels` entries containing
-`id`, `x`, `y`, `width` and `row`. Label text exposes `data-role="marker-label"`
-inside the existing `data-marker` group. Off-window/unlabelled markers reserve
-no label rows. This is display geometry only; authoring order/data do not change.
+Every timeline and view panel reserves `annotationRow` immediately below the time
+axis and above the first lane. Spans are 16px bars at their clipped times; a
+continuation chevron marks each clipped end. Only true span endpoints inside the
+window draw thin boundary lines through lanes. There is no lane-area tint. Point
+markers draw a small flag and a dashed lane boundary. Points are inclusive at
+both ends; spans require positive overlap (a zero-length boundary touch draws
+nothing). Overlapping windows independently repeat the same marker data.
+
+Packing sorts reserved time intervals, then uses earliest-start interval
+partitioning into the minimum non-overlapping rows for those intervals. Point
+reservations include their flag and minimal caption room, preferring right,
+switching left near the right edge. Adjacent spans can share a row. Captions
+expand into free space without adding rows: inside a span if they fit, otherwise
+right of it if the full caption fits, otherwise ellipsized inside. A point caption
+uses its flag side. All captions are one line, XML-escaped, Unicode-safe and
+bounded by the plot; an extremely narrow bar may have no visible caption. The
+full label/description always remains in the group's `<title>`. Spans covering
+at least 95% of a window have muted text. No text changes plot width or scale.
+
+`axisTop` stays at 64; `top` is the start of the lane allocation, after annotation
+space. `annotationRow` contains `box`, `rowCount` and `rowHeight` (24px, plus 8px
+outer padding when nonempty). Empty rows reserve no height or SVG markup.
+`markerAnnotations` (also `markers`) carries original marker fields and `marker`,
+`kind`, `row`, `anchorX`, `barBox` or `flagBox`, `box`, `caption`, `captionBox`
+(also `labelBox`, null when no caption fits), `fullText`, `truncated`,
+`clippedStart`, `clippedEnd`, `muted`, `boundaryXs`, `boundaryLines`, continuation
+polygons and point flag geometry. All boxes are top-left rectangles. Boundary
+lines contain x/y1/y2 from lane top to lanesBottom. Consumers use these DTOs for
+hits and highlighting, never measure or repack them. Panel DTOs translate every
+box, polygon and line into page coordinates; local `layout` remains body-local.
+Story presentationData exposes the same fields for legacy timelines and panels.
+`markerLabels` remains a caption-only list with id/x/y/width/height/row, anchorX,
+lines (one item), fullText and truncated; y is the text baseline.
+
+SVG roles are marker-span-bar, marker-continuation, marker-flag,
+marker-flag-stem, marker-boundary and marker-label, all within data-marker groups
+with data-marker-kind and data-marker-row. Authoring data and marker ordering
+are not modified. Views have no copied marker list and no hideMarkers option.
+Marker-containing SVG intentionally changes; marker-free SVG is byte-identical.
 
 | SVG identity                               | Meaning                                                                               |
 | ------------------------------------------ | ------------------------------------------------------------------------------------- |
@@ -450,3 +487,113 @@ agreement, ownership, editing rollback, locked chains/cycles, integer snapping,
 SVG identities/XML, local/arc gutter growth and no-space rail fallback and bounded VCD/window/conversion behavior.
 `local-routing.json` adds shared gutters, an upward link and a cross-lane arc. The renderer needs
 no GUI geometry, and the GUI can consume the same API and metadata directly.
+
+## Named views and stacked windows
+
+Optional `views` stays inside the waveform document. A view has `id`, optional
+`label`/`description`, and a nonempty ordered `windows` array. Each window has `id`,
+safe-integer `from`/`to`, optional `label`/`description`, and optional distinct `hide`
+signal IDs. View IDs are unique in the document; window IDs are unique in their
+view. Neither list is an include list: every existing or newly added signal is
+visible unless explicitly hidden. Empty `views: []` is supported.
+
+Windows are independent absolute ranges: overlaps and gaps are allowed. Signals,
+links, grid and markers remain a single shared dataset. A Link is drawn in **every**
+window containing both endpoint ticks (inclusive) with both signals visible.
+Signals retain declaration order and their value at the window's starting tick.
+Marker points are inclusive; marker spans are clipped to the visible range.
+View edits never edit data timing. insertTicks/deleteTicks do not silently warp
+view ranges; shrinking data can leave a window with an authoring problem.
+
+`parseWaveform`/schema reject malformed structure, unsafe/fractional ticks, duplicate
+IDs, duplicate hide entries and unknown fields. Negative/out-of-capture ranges or
+from >= to remain stored and produce `WINDOW_RANGE`. Unknown hidden IDs produce
+`MISSING_SIGNAL`; no visible signals produces `EMPTY_WINDOW`. These are soft
+`waveformProblems`, not parse errors. The selected renderer draws an explicit
+problem placeholder for range/empty windows; unknown hide IDs are reported while
+known visible lanes still render. It never silently clamps authoring ranges.
+
+Use `layoutWaveform(document, {view:'stages',width:1200})` or
+`renderWaveformSvg(document, {view:'stages',width:1200})`. Without `view`, even a
+file containing views keeps the original single timeline and byte-identical SVG.
+Unknown selected views are option errors. `from`/`to`/`pixelsPerTick` cannot be
+combined with a selected view. width defaults to 1200 (320..100000), panelGap to 24
+(0..10000). laneHeight, labelWidth, tickStep, linkRoute and idPrefix remain options;
+labelWidth must leave 80 units for the plot. Each window uses a fixed plot width: width minus labelWidth. Marker text never
+widens the page or reduces its scale. Forced/fallback exterior Link rails alone
+reserve their actual geometry margin; text never contributes to that margin.
+Auto tick steps use the widest absolute tick number plus 10 pixels, at least 18
+pixels per step, with 1/2/5 nice integer steps. Endpoint text is bounded inside the
+page; step selection also checks those clamped boxes. An explicit dense step keeps
+its grid lines while colliding labels may be suppressed. At the maximum safe tick
+step the same suppression protects otherwise-colliding endpoint labels. Per-window fixed scale is not authored yet;
+the separate window model leaves room for it without changing the signal model.
+
+### Layout and SVG contract
+
+A selected layout contains document, viewId, width/height, titleBox/titleLines,
+ordered panels, flat linkRoutes, linkPanels, notDrawnLinks and selected-view
+problems. The DTO is structured-cloneable. Each panel contains:
+
+- `id` (window ID), viewId/windowIndex, source window, from/to and pixelsPerTick;
+- global `box`, `titleBox`, `bodyBox`, lanes/y, ticks/x/y, marker boxes/label boxes
+  and resolved link geometry (including points, samples, curves, arrows, labels
+  and dimensions);
+- `tickToX: {origin,xAtOrigin,pixelsPerTick}` so x is xAtOrigin +
+  (absoluteTick - origin) * pixelsPerTick;
+- `invalid`, problems and the local single-timeline `layout` used to paint the
+  nested SVG. Local geometry uses the bodyBox origin; public panel/hit geometry
+  above is in page coordinates. Invalid panels have layout/tickToX null.
+- `ticks` keep their true time x, with separate labelX/labelY/labelBox and
+  labelVisible. Hiding a number never changes its tick grid or tickToX mapping.
+- `annotationRow` and `markerAnnotations` expose the geometry described in
+  [Marker labels and SVG identity](#marker-labels-and-svg-identity), in global
+  coordinates. Captions are one line, not footer text.
+
+Each global link route carries its original data `index`, viewId and windowId.
+`linkPanels` maps every original Link index to its ordered window IDs, preserving
+separate duplicate Link records. `notDrawnLinks` contains each Link drawn nowhere,
+with its original index/link and per-window reasons: missing-edge, hidden-signal,
+outside-window or invalid-window. Nothing is deleted or rewired.
+
+`renderWaveformLayoutSvg(layout,idPrefix?)` paints that DTO without recomputing
+layout. SVG groups expose data-role="waveform-panel", data-view and data-window;
+existing signal/edge/link/marker attributes remain inside them. Definition IDs are
+scoped by panel index under the requested idPrefix. Consumers must scope hits by
+window, since one data identity can appear in several panels. GUI/Story must use
+runtime geometry, not independently crop, route or re-stack panels.
+
+Limits: 64 panels, 4096 displayed lanes, 8192 displayed Links and 200000 displayed
+segments/edges across panels; the existing per-timeline limits and maximum scene
+height 1e7 still apply. These are render limits, not authoring restrictions.
+
+### View operations
+
+All use applyWaveformOps and retain atomic preview/diff/allowProblems behavior:
+
+| Operation                   | Fields                                                        |
+| --------------------------- | ------------------------------------------------------------- |
+| setView                     | `view` adds/replaces a complete view at its existing position |
+| removeView / renameView     | `viewId`; rename also requires `name`                         |
+| reorderViews                | `ids`, a permutation of all current view IDs                  |
+| updateView                  | `viewId,patch` with label/description; null removes either    |
+| setWindow                   | `viewId,window` adds/replaces a complete window               |
+| removeWindow / renameWindow | `viewId,windowId`; rename also requires `name`                |
+| reorderWindows              | `viewId,ids`, a permutation of that view's windows            |
+| updateWindow                | `viewId,windowId,patch` with from/to/label/description        |
+| hideSignal / showSignal     | `viewId,windowId,signalId`                                    |
+| renameSignal / removeSignal | `signalId`; rename also requires `name`                       |
+
+Removing the final window is a structural error. Removing the final view leaves
+views: []. hideSignal requires an existing signal, is idempotent and uses hide
+only. showSignal can remove an orphan hide reference; an empty hide list is
+omitted after these edits. renameSignal updates/deduplicates all hide references,
+retaining display text, edge IDs, links and ticks. removeSignal cleans hide but
+retains Links; missing-edge diagnostics require fixing links in the same batch or
+allowProblems:true. View/window renames do not silently edit external Story files;
+Story reference checking reports stale selections. XML-invalid labels and bad
+permutations roll back the batch.
+
+Example: `examples/waveform/staged-capture.json`. Runtime and offline CLI tests
+cover overlap, omission, initial state, soft drafts, edits, byte compatibility,
+global hit geometry and isolated CLI export.

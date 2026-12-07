@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { runLayoutJob } from '../../../src/editor/flowchart/layout-job.js';
 import { LayoutService } from '../../../src/editor/flowchart/services/layout.js';
 import { parseMermaid } from '../../../src/lib/flowchart/index.js';
-import { convertFlowchart } from '../../../src/agent-kit/flowchart-converter.js';
+import { convertFlowchart } from '../../../src/cli/flowchart-converter.js';
 import { readFile } from 'node:fs/promises';
 
 test('job SVG equals converter bytes and hit identity follows authoring IDs without mutation', async () => {

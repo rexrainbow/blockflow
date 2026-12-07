@@ -2,9 +2,9 @@
 // Alignment changes only the SVG text anchors; the canvas must still equal each converter.
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { convertDiagram } from '../src/agent-kit/blockchart-converter.js';
-import { convertFlowchart } from '../src/agent-kit/flowchart-converter.js';
-import { convertStatechart } from '../src/agent-kit/statechart-converter.js';
+import { convertDiagram } from '../src/cli/blockchart-converter.js';
+import { convertFlowchart } from '../src/cli/flowchart-converter.js';
+import { convertStatechart } from '../src/cli/statechart-converter.js';
 
 const read = async (name) =>
   readFile(new URL(`../examples/text-alignment/${name}.json`, import.meta.url), 'utf8');

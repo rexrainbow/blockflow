@@ -66,7 +66,7 @@ export function annotationRows(plans, count, x) {
 }
 
 /** Returns a gutter needing one more row, or undefined once placement succeeds. */
-export function placeLocalAnnotations(routes, gutters, left, allowFar = false) {
+export function placeLocalAnnotations(routes, gutters, left, allowFar = false, labelRight = Infinity) {
   const arcSheet = routes.some((r) => r.route === 'arc');
   const keepNearby = !allowFar && arcSheet;
   const strokeGroups = routes.map((r) => ({
@@ -90,13 +90,14 @@ export function placeLocalAnnotations(routes, gutters, left, allowFar = false) {
     const xs = route.samples.map((p) => p.x),
       low = Math.min(...xs),
       high = Math.max(...xs);
-    const center = Math.max(left + 3, (low + high - width) / 2),
-      right = Math.max(high, route.from.x, route.to.x) + 4,
+    const center = Math.min(labelRight - width - 8, Math.max(left + 3, (low + high - width) / 2)),
+      right = Math.min(labelRight - width - 8, Math.max(high, route.from.x, route.to.x) + 4),
       leftSide = Math.max(left + 3, low - width - 4);
     let chosen;
-    for (const mode of route.route === 'arc'
-      ? ['center', 'left', 'right', 'shift']
-      : ['center', 'right', 'left', 'shift']) {
+    const modes =
+      route.route === 'arc' ? ['center', 'left', 'right', 'shift'] : ['center', 'right', 'left', 'shift'];
+    if (Number.isFinite(labelRight)) modes.push('shift-left');
+    for (const mode of modes) {
       for (let row = route.annotationRow ?? 0; row < g.trackCount && !chosen; row++)
         for (const position of ['above', 'below', ...(row === g.trackCount - 1 ? ['bottom'] : [])]) {
           const below = position !== 'above';
@@ -136,7 +137,19 @@ export function placeLocalAnnotations(routes, gutters, left, allowFar = false) {
                 .sort((a, b) => a.x - b.x);
             for (const b of obstacles) if (intersects(labelBox(label), b)) label.x = b.x + b.width + 8;
           }
+          if (label && mode === 'shift-left') {
+            const l = labelBox(label);
+            const obstacles = [
+              ...[...strokes, ...arrows].map((b) => ({ b, gap: 2 })),
+              ...[...placed, ...(dimBox ? [dimBox] : [])].map((b) => ({ b, gap: 4 })),
+            ]
+              .filter(({ b, gap }) => l.y + l.height + gap > b.y && b.y + b.height + gap > l.y)
+              .sort((a, b) => b.b.x - a.b.x);
+            for (const { b, gap } of obstacles)
+              if (intersects(labelBox(label), b, gap)) label.x = b.x - label.width - gap - 0.01;
+          }
           const l = label ? labelBox(label) : undefined;
+          if (l && (l.x < left + 3 || l.x + l.width > labelRight - 8)) continue;
           if (keepNearby && l && Math.max(0, l.x - high, low - l.x - l.width) > 16) continue;
           if (
             (l && [...strokes, ...arrows].some((b) => intersects(l, b, 2))) ||

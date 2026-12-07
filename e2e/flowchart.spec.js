@@ -2,8 +2,8 @@
 // The canvas must draw exactly what convertFlowchart produces for the same JSON.
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { convertFlowchart } from '../src/agent-kit/flowchart-converter.js';
-import { convertDiagram } from '../src/agent-kit/blockchart-converter.js';
+import { convertFlowchart } from '../src/cli/flowchart-converter.js';
+import { convertDiagram } from '../src/cli/blockchart-converter.js';
 
 const EXAMPLES = [
   ...(await readFile(new URL('../src/studio/flowchart/examples.js', import.meta.url), 'utf8')).matchAll(

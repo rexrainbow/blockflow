@@ -4,9 +4,9 @@ The runtime API is `src/lib/story/index.js`; the maintained normalized format is
 `schema/story.schema.json`. `src/lib/story/model.js` is DOM/GUI independent and
 provides `parseStory`, `validateStory`, constructors, `flatSteps`, `svgIndex`,
 `storyProblems`, `presentationData`, `readPresentationSources`, `isStoryFile` and
-`diagramFingerprint`. The Node Agent Kit module also provides diagram-aware
+`diagramFingerprint`. The Node CLI module also provides diagram-aware
 `inspectStory`, `checkStory`, `editStory` and `exportStory`. Its maintained CLI guide
-is [Story Agent Kit](story-agent-kit-readme.md).
+is [Story CLI](story-cli-readme.md).
 
 ## Format and normalization
 
@@ -24,6 +24,36 @@ scope, and returns owned data. Unknown structural input fields are dropped durin
 normalization. Editing rejects newly introduced unknown fields. Errors carry
 `path` and include a field path in the message. Supplied versions other than 1 fail.
 
+### One Blockchart per chapter
+
+A version 1 Story may declare an ordered, nonempty `diagrams: [{id,name,sha256?}]`.
+The runtime requires unique, nonblank string IDs. Display names may repeat. The
+singular `diagram` and plural `diagrams` fields are mutually exclusive. A chapter
+selects an ID with `diagram` or inherits the first declared ID. Normalization
+preserves an omitted selector, so changing declaration order changes that default.
+
+Pass `{diagrams: { [id]: svgIndex(svg) }}` to `storyProblems` and `applyStoryOps`.
+Hops, module/terminal notes and waveform port associations use the selected index.
+Multi-diagram problems include `diagram` in addition to the usual fields. An unknown
+selector or missing source produces `{ci,diagram,type:"diagram",ref:diagram}`;
+a missing unused source omits `ci`. These problems can be retained in a draft.
+The editor can compare fingerprints independently with `diagramFingerprint(documents)`,
+which returns an ID-to-fingerprint object. The singular overload returns a string.
+
+For offline data call `presentationData({svgs,story})` with rendered SVG strings
+keyed by ID. The result has `diagrams[id] = {svg,view}`; each generated chapter has
+its effective `diagram` and `view`. On chapter change, use the drawing at
+`data.diagrams[chapter.diagram]` together with that chapter's waveform and
+port-to-wire pairs. Top-level `svg` and `view` describe the initial drawing.
+Blockchart SVG definition IDs and fragment references are scoped per declared
+drawing. Repeated chapters share a drawing. Runtime view data is excluded from
+the editable Story.
+
+Export requires every declared source, including unused ones, and a known selection
+for each chapter. Extra supplied diagrams are omitted. Extraction returns
+`{diagrams: { [id]: blockchartDocument }, story}`. For a single positional diagram,
+the existing `{svg,story}` presentation call and `{diagram,story}` source shape apply.
+
 ### Embedded chapter waveform and step focus
 
 `chapter.waveform` is one normalized `blockflow-waveform` document, validated and
@@ -32,7 +62,7 @@ Its [model, editing and SVG contract](waveform-runtime.md) apply unchanged, incl
 locked links, named edges, markers and optional signal `port: "Module.port"`.
 The Story schema references the waveform schema's `$id`, `urn:blockflow:waveform:1`;
 register `waveform.schema.json` before compiling `story.schema.json` in a JSON Schema
-validator. Both files are shipped in the Agent Kit.
+validator. Both files are shipped in the CLI.
 
 `step.waveform` is an optional object with optional `from`, `to`, `signals`, `links`
 and `markers`. Times must be safe integer ticks; the effective defaults are 0 and
@@ -129,9 +159,9 @@ The waveform uses the full capture and renderer defaults (24 pixels/tick, nomina
 with `idPrefix: "blockflow-story-waveform-ci"` where ci is the chapter index. Multiple
 chapter SVGs therefore have distinct definition IDs.
 
-`lanesBottom` ends the lane area, including grown local gutters, before rail measurement/footer and marker-label rows.
+`lanesBottom` ends the lane area, including grown local gutters, before rail measurement footer rows. Marker bar/flag rows sit above the lanes.
 `plotBottom` additionally includes rail measurement rows and 16px plot padding,
-but excludes marker-label rows. `height` includes the complete sheet and margin.
+with no marker footer. `height` includes the complete sheet and margin.
 These are generated geometry only and do not enter editable Story sources.
 Older exported data may omit the added bounds; a player can fall back to height-4.
 The GUI owns band/cursor bound choice; no lane/gutter bounds need recomputing there.
@@ -156,3 +186,31 @@ handoff/editor logic. GUI unit and browser
 acceptance stay with Claude. Runtime/kit tests use the existing signal-path Story
 fixtures and run the generated module outside the checkout under Node filesystem
 permissions, covering references, atomic failures, HTML fidelity and round trips.
+
+## Waveform view and window references
+
+An embedded waveform carries its optional views unchanged. `waveformIndex` adds
+an owned views list when present, including window IDs/ranges/hide. A chapter may
+select `waveformViewId`; a step's waveform focus may name `windowId` in that view.
+Omission preserves the legacy single timeline. Unknown view/window references
+are soft storyProblems with type waveformView/waveformWindow. Focus from/to,
+when supplied for a named window, must lie within both the capture and window.
+Renaming external view/window IDs is not guessed or propagated across Story files.
+Normal Story JSON Pointer edits can update the embedded data and selection together.
+
+presentationData composes the selected view through the shared waveform engine.
+Its derived waveformView contains viewId, panels in global page coordinates,
+linkPanels, notDrawnLinks, problems, SVG and dimensions, plus existing portWires.
+It contains no single left/from/to/pixelsPerTick mapping in this mode: each panel
+owns its affine mapping and lane positions. The GUI player must consume panels
+for focus/cursors and scope repeated hit identities by window; it must not reroute
+or recompute stacking. Without a selected view, the legacy waveformView DTO and
+SVG remain unchanged. Authored waveformViewId and focus windowId are source data;
+derived waveformView/SVG/geometry still never enter editable source JSON.
+
+Marker hit/focus geometry is generated by the Waveform runtime: waveformView has
+annotationRow and markerAnnotations (alias markers) on a single timeline, or on
+each view panel. Boxes and boundary lines are global on panels. Use barBox/flagBox,
+captionBox (nullable), clippedStart/clippedEnd and boundaryXs without repacking.
+Marker descriptions stay in source data, waveformIndex.markers and SVG titles;
+they never become sheet captions. See the Waveform guide for the complete DTO.

@@ -400,7 +400,7 @@ test('marker labels use nonoverlapping deterministic rows and clipped window sta
   const layout = layoutWaveform(raw);
   assert.deepEqual(
     layout.markerLabels.map((m) => m.row),
-    [0, 1, 2, 0],
+    [0, 1, 2, 1],
   );
   for (const a of layout.markerLabels) {
     for (const b of layout.markerLabels) {
@@ -410,8 +410,9 @@ test('marker labels use nonoverlapping deterministic rows and clipped window sta
     assert.ok(a.x + a.width <= layout.width);
   }
   const single = layoutWaveform({ ...raw, markers: [raw.markers[0]] });
-  assert.equal(layout.height, single.height + 40);
-  assert.equal(layout.plotBottom, single.plotBottom);
+  assert.equal(layout.annotationRow.rowCount, 4);
+  assert.equal(layout.height, single.height + 72);
+  assert.equal(layout.plotBottom, single.plotBottom + 72);
   const window = layoutWaveform(raw, { from: 4, to: 12 });
   assert.deepEqual(
     window.markerLabels.map((m) => m.id),
@@ -600,10 +601,11 @@ test('lane bounds include grown gutters and exclude rail measurements and marker
         label: 'same tick ' + i,
       }));
       const grown = layoutWaveform({ ...raw, markers: labels }, { linkRoute });
-      assert.equal(grown.lanesBottom, l.lanesBottom);
-      assert.equal(grown.plotBottom, l.plotBottom);
+      const dy = grown.annotationRow.box.height - l.annotationRow.box.height;
+      assert.equal(grown.lanesBottom, l.lanesBottom + dy);
+      assert.equal(grown.plotBottom, l.plotBottom + dy);
       assert.ok(grown.height > l.height);
-      assert.ok(grown.markerLabels.every((label) => label.y - 12 >= grown.plotBottom));
+      assert.ok(grown.markerLabels.every((label) => label.y + 3 <= grown.top));
     }
   }
   const raw = routingFixture();
@@ -1018,7 +1020,7 @@ test('long captures keep same-tick arcs offset, nearby wrapped labels and no unn
   assert.ok(xml.getElementsByTagName('tspan').length > 6);
 });
 
-test('arc sheets keep wrapping and annotation/marker rows stable across zoom', () => {
+test('arc sheets keep Link wrapping stable and pack marker rows at each zoom', () => {
   const raw = {
     format: 'blockflow-waveform',
     version: 1,
@@ -1048,11 +1050,9 @@ test('arc sheets keep wrapping and annotation/marker rows stable across zoom', (
       l.linkRoutes.map((r) => r.label.lines),
       baseline.linkRoutes.map((r) => r.label.lines),
     );
-    assert.equal(l.height, baseline.height);
-    assert.deepEqual(
-      l.markerLabels.map((m) => m.row),
-      [0, 1, 2, 3],
-    );
+    assert.equal(l.height - l.annotationRow.box.height, baseline.height - baseline.annotationRow.box.height);
+    assert.ok(l.annotationRow.rowCount >= 1 && l.annotationRow.rowCount <= 4);
+    for (const m of l.markerAnnotations) assert.ok(m.box.y + m.box.height <= l.top);
     assert.ok(
       l.linkRoutes.every(
         (r) =>

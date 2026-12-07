@@ -2,7 +2,7 @@
 // The diagram is input only: the player must show exactly the Block runtime's SVG.
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { convertDiagram } from '../src/agent-kit/blockchart-converter.js';
+import { convertDiagram } from '../src/cli/blockchart-converter.js';
 import { layoutWaveform } from '../src/lib/waveform/index.js';
 
 // The Story editor's own test diagram and story (tests/fixtures/story): terminals at both
@@ -389,4 +389,228 @@ test('waveform focus problems are marked and skipped; legacy timing strips are n
   await expect(page.locator('.story-stage .pv-wave')).toBeHidden();
   expect(await page.evaluate(() => 'wave' in window.__story.story.chapters[0])).toBe(false);
   await expect(page.locator('.statusbar')).not.toContainText('problem');
+});
+
+test('drawings: one Block diagram per chapter, picked per chapter, exported and reopened together', async ({
+  page,
+  context,
+}) => {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  // Two drawings with the same name and overlapping ids; only "wide" has the Extra block.
+  const base = structuredClone(DIAGRAM);
+  const wide = structuredClone(DIAGRAM);
+  wide.modules.push({
+    id: 'Extra',
+    label: 'Extra block',
+    ports: [{ id: 'in', direction: 'input', width: 1 }],
+  });
+  wide.connections.find((c) => c.from === 'Timer.tick').to.push('Extra.in');
+  const story = {
+    format: 'blockflow-story',
+    version: 1,
+    title: 'Two drawings',
+    diagrams: [
+      { id: 'base', name: base.diagram.name },
+      { id: 'wide', name: wide.diagram.name },
+    ],
+    chapters: [
+      {
+        title: 'Base',
+        steps: [{ title: 'Tick', hops: [{ kind: 'event', wires: ['Timer.tick -> Controller.tick'] }] }],
+      },
+      {
+        title: 'Wide',
+        diagram: 'wide',
+        steps: [
+          {
+            title: 'Extra',
+            hops: [{ kind: 'event', wires: ['Timer.tick -> Extra.in'] }],
+            notes: [{ module: 'Extra', text: 'Only here' }],
+          },
+        ],
+      },
+    ],
+  };
+  const settled = () =>
+    page.waitForFunction(() => window.__story.isOpen && !window.__story.layoutPending, null, {
+      timeout: 30000,
+    });
+  const stageHasExtra = () =>
+    page.evaluate(() =>
+      Boolean(window.__story.player.stage.querySelector('svg.pv-svg [data-module="Extra"]')),
+    );
+
+  // A story with drawings brings them along; files opened with it are matched by name here.
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles([json('base.json', base), json('wide.json', wide), json('two.story.json', story)]);
+  await settled();
+  await expect(page.locator('.story-source')).toHaveText('2 drawings · base');
+  await expect(page.locator('.story-drawing')).toHaveCount(2);
+  await expect(page.locator('.statusbar')).not.toContainText('problem');
+  expect(await page.evaluate(() => window.__story.drawings.get('base').svg)).toBe(
+    (await convertDiagram(base, { format: 'svg' })).text.trimEnd(),
+  );
+
+  // Each chapter plays over its own drawing.
+  await page.locator('.story-step', { hasText: 'Tick' }).click();
+  expect(await stageHasExtra()).toBe(false);
+  await page.locator('.story-step', { hasText: 'Extra' }).click();
+  expect(await stageHasExtra()).toBe(true);
+  await expect(page.locator('.story-stage .pv-core')).toHaveCount(1);
+  await expect(page.locator('.pv-chip text', { hasText: 'Only here' })).toHaveCount(1);
+  // A chapter row shows its drawing too.
+  await page.locator('.story-chapter', { hasText: 'Base' }).click();
+  expect(await stageHasExtra()).toBe(false);
+
+  // Picking another drawing re-checks the chapter's references against it; Undo restores.
+  await page.locator('.story-chapter', { hasText: 'Wide' }).click();
+  await expect(page.locator('[data-fid="story-chapter-drawing"]')).toHaveValue('wide');
+  await page.locator('[data-fid="story-chapter-drawing"]').selectOption('base');
+  await expect(page.locator('.statusbar')).toContainText('2 story problems');
+  expect(await page.evaluate(() => window.__story.problems)).toEqual([
+    { ci: 1, si: 0, diagram: 'base', type: 'wire', ref: 'Timer.tick -> Extra.in' },
+    { ci: 1, si: 0, diagram: 'base', type: 'module', ref: 'Extra' },
+  ]);
+  await blur(page);
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.statusbar')).not.toContainText('problem');
+
+  // Export: one page with both drawings; its chapters switch drawings.
+  const authored = await page.evaluate(() => window.__story.story);
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Export HTML' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toBe('Two-drawings-presentation.html');
+  const html = await readFile(await download.path(), 'utf8');
+  const shown = await context.newPage();
+  const exportErrors = [];
+  shown.on('pageerror', (e) => exportErrors.push(e.message));
+  await shown.setContent(html);
+  await expect(shown.locator('svg.pv-svg [data-module="Extra"]')).toHaveCount(0);
+  await shown.locator('.pp-chapters button', { hasText: 'Wide' }).click();
+  await expect(shown.locator('svg.pv-svg [data-module="Extra"]').first()).toBeAttached();
+  await expect(shown.locator('svg.pv-svg')).toHaveCount(1);
+  await shown.keyboard.press('ArrowLeft');
+  await expect(shown.locator('svg.pv-svg [data-module="Extra"]')).toHaveCount(0);
+  expect(exportErrors).toEqual([]);
+  await shown.close();
+
+  // Reload keeps both drawings; the export reopens with both, editable.
+  await page.reload();
+  await settled();
+  expect(await page.evaluate(() => window.__story.drawingIds())).toEqual(['base', 'wide']);
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page
+    .locator('input[type=file]')
+    .first()
+    .setInputFiles({ name: 'p.html', mimeType: 'text/html', buffer: Buffer.from(html) });
+  await settled();
+  expect(await page.evaluate(() => JSON.stringify(window.__story.drawings.get('wide').doc))).toBe(
+    JSON.stringify(wide),
+  );
+  expect(await page.evaluate(() => window.__story.story)).toEqual(authored);
+
+  // The story alone: its drawings are missing until their JSON is opened.
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await page.locator('input[type=file]').first().setInputFiles(json('two.story.json', story));
+  await expect(page.locator('.story-chapter.warn')).toHaveCount(2);
+  await page.getByRole('button', { name: 'Export HTML' }).click();
+  await expect(page.locator('.toast.error').first()).toContainText(
+    'Open the Block diagram JSON of base, wide first',
+  );
+  for (const [id, doc] of [
+    ['base', base],
+    ['wide', wide],
+  ]) {
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: `Open the Block diagram JSON of ${id}` }).click(),
+    ]);
+    await chooser.setFiles(json(`${id}.json`, doc));
+  }
+  await settled();
+  await expect(page.locator('.story-chapter.warn')).toHaveCount(0);
+
+  // One diagram, then another: Add drawing keeps the chapters on the first one; Undo.
+  await page.evaluate(() => localStorage.clear());
+  await page.reload();
+  await openDiagram(page, base, 'base.json');
+  const single = await page.evaluate(() => JSON.stringify(window.__story.story));
+  await page.locator('input[type=file]').first().setInputFiles(json('wide.json', wide));
+  await page.getByRole('button', { name: 'Add drawing', exact: true }).click();
+  await settled();
+  expect(await page.evaluate(() => window.__story.story.diagrams.map((d) => d.id))).toEqual(['base', 'wide']);
+  expect(await page.evaluate(() => window.__story.drawingOf(0))).toBe('base');
+  await blur(page);
+  await page.keyboard.press('Control+z');
+  expect(await page.evaluate(() => JSON.stringify(window.__story.story))).toBe(single);
+  expect(errors).toEqual([]);
+});
+
+test('a chapter shows a waveform view: stacked windows, a step focuses one window, the export keeps both', async ({
+  page,
+  context,
+}) => {
+  const staged = JSON.parse(
+    await readFile(new URL('../examples/waveform/staged-capture.json', import.meta.url), 'utf8'),
+  );
+  await openDiagram(page, structuredClone(DIAGRAM));
+  const story = {
+    format: 'blockflow-story',
+    version: 1,
+    title: 'Staged',
+    chapters: [
+      {
+        title: 'Capture',
+        waveform: staged,
+        steps: [
+          { title: 'All windows', hops: [] },
+          { title: 'Guard', hops: [], waveform: { from: 40, to: 50 } },
+        ],
+      },
+    ],
+  };
+  await page.locator('input[type=file]').first().setInputFiles(json('staged.story.json', story));
+  // The chapter picks the view; the strip stacks its three windows.
+  await page.locator('.story-chapter').click();
+  await page.locator('[data-fid="story-wf-view"]').selectOption('stages');
+  await page.locator('.story-step', { hasText: 'All windows' }).click();
+  await expect(page.locator('.pv-wave [data-role="waveform-panel"]')).toHaveCount(3);
+  await expect(page.locator('.pv-wave .pv-wf-dim')).toHaveCount(0);
+  // A step focuses one window: the others dim; band and cursor stay in that window.
+  await page.locator('.story-step', { hasText: 'Guard' }).click();
+  await page.locator('[data-fid="story-wf-window"]').selectOption('turnaround');
+  await expect(page.locator('.pv-wave .pv-wf-dim')).toHaveCount(2);
+  await expect(page.locator('.pv-wave .pv-wave-head')).toHaveCount(1);
+  await expect(page.locator('.statusbar')).not.toContainText('problem');
+  // An unknown window is a story problem, kept in the story.
+  await page.evaluate(() => {
+    const s = window.__story;
+    s.commit((st) => (st.chapters[0].steps[1].waveform.windowId = 'gone'));
+  });
+  await expect(page.locator('.statusbar')).toContainText('1 story problem');
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('Control+z');
+  // The exported page plays the same windows; its sources keep the view and window, no geometry.
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Export HTML' }).click(),
+  ]);
+  const html = await readFile(await download.path(), 'utf8');
+  const sources = JSON.parse(html.match(/id="blockflow-sources">([\s\S]*?)<\/script>/)[1]);
+  expect(sources.story.chapters[0].waveformViewId).toBe('stages');
+  expect(sources.story.chapters[0].steps[1].waveform.windowId).toBe('turnaround');
+  expect(JSON.stringify(sources)).not.toContain('tickToX');
+  const shown = await context.newPage();
+  await shown.setContent(html);
+  await shown.locator('.pp-steps button', { hasText: 'Guard' }).click();
+  await expect(shown.locator('.pv-wave [data-role="waveform-panel"]')).toHaveCount(3);
+  await expect(shown.locator('.pv-wave .pv-wf-dim')).toHaveCount(2);
+  await shown.close();
 });

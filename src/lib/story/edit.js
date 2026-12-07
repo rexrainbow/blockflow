@@ -1,5 +1,6 @@
 import schema from '../../../schema/story.schema.json' with { type: 'json' };
-import { parseStory, storyProblems } from './model.js';
+import { parseStory } from './document.js';
+import { storyProblems } from './references.js';
 import { documentDiff } from '../blockchart/edit-diff.js';
 
 // Normalization accepts legacy defaults; edits must still reject misspelled fields.
@@ -62,7 +63,8 @@ function remove(document, path) {
 export function applyStoryOps(story, operations, index, { allowMissing = false } = {}) {
   if (!Array.isArray(operations)) throw new Error('Expected an operations array');
   if (typeof allowMissing !== 'boolean') throw new Error('allowMissing must be a boolean');
-  if (!index?.wires || !index.modules) throw new Error('Expected a Story reference index');
+  if (!index?.diagrams && (!index?.wires || !index.modules))
+    throw new Error('Expected a Story reference index');
   const before = structuredClone(story),
     result = parseStory(story);
   for (const [i, op] of operations.entries()) {
@@ -100,9 +102,16 @@ export function applyStoryOps(story, operations, index, { allowMissing = false }
     const context = operations.map((op, i) => `ops[${i}] ${op.op} ${op.path}`).join(', ');
     throw new Error(`After ${context || 'operations'}: ${cause.message}`, { cause });
   }
+  if (Boolean(document.diagrams) !== Boolean(index.diagrams))
+    throw new Error('Supply the diagram source(s) for the final Story format.');
   const problems = storyProblems(document, index);
   if (problems.length && !allowMissing) {
-    const details = problems.map((p) => `chapters[${p.ci}].steps[${p.si}] ${p.type} ${p.ref}`).join(', ');
+    const details = problems
+      .map(
+        (p) =>
+          `${p.ci === undefined ? 'diagrams' : 'chapters[' + p.ci + ']'}${p.si === undefined ? '' : '.steps[' + p.si + ']'}${p.diagram === undefined ? '' : ' (diagram ' + p.diagram + ')'} ${p.type} ${p.ref}`,
+      )
+      .join(', ');
     throw new Error('Missing references after operations: ' + details);
   }
   return { document, diff: documentDiff(before, document), problems };

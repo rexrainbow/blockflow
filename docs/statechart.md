@@ -23,7 +23,7 @@ font/alignment settings and `labelMaxWidth`. Conditions remain illustrative text
 The former Timer primary example is retained under `tests/fixtures/statechart/`
 for runtime regression checks.
 
-The [Agent Kit guide](statechart-agent-kit-readme.md) specifies supported syntax and
+The [CLI guide](statechart-cli-readme.md) specifies supported syntax and
 authoring fields. Repeated state descriptions are joined into a body below the
 state name. `state "Name" as ID` specifies the name explicitly. Start and end `[*]`
 uses separate generated IDs (shared within the flat diagram), avoiding declared-ID

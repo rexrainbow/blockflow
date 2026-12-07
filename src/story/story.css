@@ -190,3 +190,49 @@
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+
+/* The story's drawings (one Block diagram per chapter). */
+.story-drawings {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding: 10px 14px 0;
+}
+.story-drawings .insp-section-head,
+.story-drawings .insp-hint,
+.story-drawings .insp-actions {
+  padding-left: 0;
+  padding-right: 0;
+}
+.story-drawing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+}
+.story-drawing-text {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.story-drawing-id {
+  font-size: var(--fs-sm);
+}
+.story-drawing-name,
+.story-drawing-state {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.story-drawing-state.warn,
+.story-drawing-state.warn .icon,
+.story-drawing.missing .story-drawing-id {
+  color: var(--warn);
+}
+.story-drawing-tag {
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

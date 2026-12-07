@@ -1,5 +1,6 @@
 import { parseWaveform, waveformProblems, edgeIndex, tick, signalValue, fail } from './model.js';
 import { documentDiff } from '../blockchart/edit-diff.js';
+import { editView, viewOperationFields } from './view-edit.js';
 
 function signal(document, id) {
   const result = document.signals.find((s) => s.id === id);
@@ -80,6 +81,7 @@ function range(op, length) {
 }
 function edit(document, op) {
   const fields = {
+    ...viewOperationFields,
     moveEdge: ['edgeId', 'signalId', 't', 'to', 'followLocked'],
     shiftRange: ['signalIds', 'from', 'to', 'delta', 'includeMarkers', 'followLocked'],
     insertTicks: ['at', 'count'],
@@ -91,6 +93,7 @@ function edit(document, op) {
     setSignal: ['signal'],
     setSignalDescription: ['signalId', 'description'],
     setLinkDescription: ['from', 'to', 'description'],
+    setMarkerDescription: ['markerId', 'description'],
     setLinks: ['links'],
     setMarkers: ['markers'],
     updateDocument: ['patch'],
@@ -102,6 +105,10 @@ function edit(document, op) {
     throw new Error('followLocked must be a boolean');
   if (op.includeMarkers !== undefined && typeof op.includeMarkers !== 'boolean')
     throw new Error('includeMarkers must be a boolean');
+  if (Object.hasOwn(viewOperationFields, op.op)) {
+    editView(document, op);
+    return;
+  }
   const baseline = structuredClone(document),
     seeds = new Map();
   switch (op.op) {
@@ -244,7 +251,8 @@ function edit(document, op) {
       break;
     }
     case 'setSignalDescription':
-    case 'setLinkDescription': {
+    case 'setLinkDescription':
+    case 'setMarkerDescription': {
       if (
         !Object.hasOwn(op, 'description') ||
         (op.description !== null && typeof op.description !== 'string')
@@ -253,8 +261,15 @@ function edit(document, op) {
       const targets =
         op.op === 'setSignalDescription'
           ? [signal(document, op.signalId)]
-          : (document.links ?? []).filter((link) => link.from === op.from && link.to === op.to);
-      if (!targets.length) throw new Error(`Unknown link: ${op.from} -> ${op.to}`);
+          : op.op === 'setMarkerDescription'
+            ? (document.markers ?? []).filter((m) => m.id === op.markerId)
+            : (document.links ?? []).filter((link) => link.from === op.from && link.to === op.to);
+      if (!targets.length)
+        throw new Error(
+          op.op === 'setMarkerDescription'
+            ? `Unknown marker: ${op.markerId}`
+            : `Unknown link: ${op.from} -> ${op.to}`,
+        );
       for (const target of targets) {
         if (op.description === null) delete target.description;
         else target.description = op.description;

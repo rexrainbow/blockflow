@@ -45,7 +45,7 @@ export function signalValue(value, width, path) {
 export function parseWaveform(value) {
   object(
     value,
-    ['format', 'version', 'title', 'timescale', 'grid', 'length', 'signals', 'links', 'markers'],
+    ['format', 'version', 'title', 'timescale', 'grid', 'length', 'signals', 'links', 'markers', 'views'],
     'waveform',
   );
   if (value.format !== WAVEFORM_FORMAT) fail('format', `expected ${WAVEFORM_FORMAT}`);
@@ -139,7 +139,7 @@ export function parseWaveform(value) {
   if (value.markers !== undefined)
     result.markers = list(value.markers, 'markers').map((m, i) => {
       const path = `markers[${i}]`;
-      object(m, ['id', 't', 'from', 'to', 'label'], path);
+      object(m, ['id', 't', 'from', 'to', 'label', 'description'], path);
       const name = id(m.id, `${path}.id`);
       if (markers.has(name)) fail(`${path}.id`, 'duplicate marker id');
       markers.add(name);
@@ -152,9 +152,11 @@ export function parseWaveform(value) {
         out.to = tick(m.to, `${path}.to`);
         if (out.to <= out.from) fail(path, 'span to must exceed from');
       }
+      if (m.description !== undefined) out.description = text(m.description, `${path}.description`);
       if (m.label !== undefined) out.label = text(m.label, `${path}.label`);
       return out;
     });
+  if (value.views !== undefined) result.views = parseViews(value.views);
   const named = edgeIndex(result);
   for (const [i, link] of (result.links ?? []).entries())
     for (const end of ['from', 'to']) {
@@ -163,6 +165,47 @@ export function parseWaveform(value) {
         fail(`links[${i}].${end}`, 'must reference a value-changing edge after time 0');
     }
   return result;
+}
+
+function parseViews(value) {
+  const views = new Set();
+  return list(value, 'views').map((view, i) => {
+    const path = `views[${i}]`;
+    object(view, ['id', 'label', 'description', 'windows'], path);
+    const name = id(view.id, path + '.id');
+    if (views.has(name)) fail(path + '.id', 'duplicate view id');
+    views.add(name);
+    const out = { id: name };
+    for (const field of ['label', 'description'])
+      if (view[field] !== undefined) out[field] = text(view[field], path + '.' + field);
+    const windows = new Set();
+    out.windows = list(view.windows, path + '.windows').map((window, j) => {
+      const wp = `${path}.windows[${j}]`;
+      object(window, ['id', 'from', 'to', 'label', 'description', 'hide'], wp);
+      const name = id(window.id, wp + '.id');
+      if (windows.has(name)) fail(wp + '.id', 'duplicate window id');
+      windows.add(name);
+      const item = { id: name };
+      for (const field of ['from', 'to']) {
+        if (!Number.isSafeInteger(window[field])) fail(wp + '.' + field, 'expected a safe integer tick');
+        item[field] = window[field];
+      }
+      for (const field of ['label', 'description'])
+        if (window[field] !== undefined) item[field] = text(window[field], wp + '.' + field);
+      if (window.hide !== undefined) {
+        const hidden = new Set();
+        item.hide = list(window.hide, wp + '.hide').map((value, k) => {
+          const name = id(value, `${wp}.hide[${k}]`);
+          if (hidden.has(name)) fail(`${wp}.hide[${k}]`, 'duplicate hidden signal id');
+          hidden.add(name);
+          return name;
+        });
+      }
+      return item;
+    });
+    if (!out.windows.length) fail(path + '.windows', 'expected at least one window');
+    return out;
+  });
 }
 
 export function edgeIndex(document) {
@@ -209,6 +252,19 @@ export function waveformProblems(value) {
   (document.markers ?? []).forEach((m, i) => {
     if ((m.t ?? m.to) > document.length) problem(`markers[${i}]`, 'BEYOND_LENGTH', 'marker exceeds length');
   });
+  const signals = new Set(document.signals.map((s) => s.id));
+  (document.views ?? []).forEach((view, i) =>
+    view.windows.forEach((w, j) => {
+      const path = `views[${i}].windows[${j}]`;
+      if (w.from < 0 || w.to > document.length || w.from >= w.to)
+        problem(path, 'WINDOW_RANGE', 'expected 0 <= from < to <= length');
+      (w.hide ?? []).forEach((id, k) => {
+        if (!signals.has(id)) problem(`${path}.hide[${k}]`, 'MISSING_SIGNAL', `missing signal ${id}`);
+      });
+      if (document.signals.every((s) => w.hide?.includes(s.id)))
+        problem(path, 'EMPTY_WINDOW', 'window has no visible signals');
+    }),
+  );
   return problems;
 }
 export function validateWaveform(value) {

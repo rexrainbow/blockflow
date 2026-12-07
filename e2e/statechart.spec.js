@@ -2,7 +2,7 @@
 // The canvas must draw exactly what convertStatechart produces for the same JSON.
 import { test, expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { convertStatechart } from '../src/agent-kit/statechart-converter.js';
+import { convertStatechart } from '../src/cli/statechart-converter.js';
 
 const EXAMPLES = [
   ...(await readFile(new URL('../src/studio/statechart/examples.js', import.meta.url), 'utf8')).matchAll(

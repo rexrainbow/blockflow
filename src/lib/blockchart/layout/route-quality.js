@@ -6,6 +6,38 @@ import {
   segmentStrokeBounds as strokeBox,
 } from './routing-geometry.js';
 const eps = EPS;
+
+/** Physical centreline length: merge overlapping intervals of each semantic Net. */
+export function uniqueNetLength(result) {
+  const lines = new Map();
+  for (const edge of result.connections)
+    for (const [a, b] of parts(edge.sections)) {
+      const horizontal = Math.abs(a.y - b.y) < eps,
+        axis = horizontal ? 'x' : 'y',
+        cross = horizontal ? 'y' : 'x';
+      const key = JSON.stringify([edge.netId ?? edge.id, axis, Math.round(a[cross] / eps)]);
+      if (!lines.has(key)) lines.set(key, []);
+      lines.get(key).push([Math.min(a[axis], b[axis]), Math.max(a[axis], b[axis])]);
+    }
+  let length = 0;
+  for (const intervals of lines.values()) {
+    intervals.sort((a, b) => a[0] - b[0]);
+    let low, high;
+    for (const [a, b] of intervals) {
+      if (low === undefined) {
+        low = a;
+        high = b;
+      } else if (a <= high + eps) high = Math.max(high, b);
+      else {
+        length += high - low;
+        low = a;
+        high = b;
+      }
+    }
+    if (low !== undefined) length += high - low;
+  }
+  return length;
+}
 // Whole-path Manhattan length and direction changes; ignore near-zero segments.
 export function routeMetrics(points) {
   let length = 0,
@@ -39,8 +71,9 @@ const boxOf = (segments) => {
 };
 const mayTouch = (a, b, pad) =>
   a.x0 <= b.x1 + pad && b.x0 <= a.x1 + pad && a.y0 <= b.y1 + pad && b.y0 <= a.y1 + pad;
-// Deduplicate proper crossings by Net and coordinate, collinear overlaps by Net pair.
-export function netRouteQuality(result) {
+// Count unique crossings and Net pairs. The optional visitor sees each
+// overlapping segment pair in route order, before any span aggregation.
+export function netRouteQuality(result, onOverlap) {
   let length = 0,
     bends = 0;
   const crossings = new Set(),
@@ -72,8 +105,11 @@ export function netRouteQuality(result) {
               Math.min(Math.max(p[axis], q[axis]), Math.max(r[axis], s[axis])) -
                 Math.max(Math.min(p[axis], q[axis]), Math.min(r[axis], s[axis])) >
                 eps
-            )
-              overlaps.add(JSON.stringify(ids));
+            ) {
+              const pair = JSON.stringify(ids);
+              overlaps.add(pair);
+              onOverlap?.(pair, p, q, r, s);
+            }
           } else {
             const u = h ? [p, q] : [r, s],
               v = h ? [r, s] : [p, q];

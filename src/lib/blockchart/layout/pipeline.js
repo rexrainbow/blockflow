@@ -1,6 +1,7 @@
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { signalModel, finishSignals } from './signals.js';
 import { buildElkGraph } from './elk-graph.js';
+import { placeRoot } from './root-placement.js';
 import { readElkResult } from './elk-result.js';
 import { restoreConcatAnchors } from './concat-anchors.js';
 import { preserveGroupPortOrder } from './groups.js';
@@ -80,7 +81,7 @@ function completeLayout({ result, model }) {
 export async function layoutPass(input, receivers) {
   const model = signalModel(input, receivers);
   const elk = new ELK();
-  const result = readElkResult(await elk.layout(buildElkGraph(model)), model);
+  const result = readElkResult(await placeRoot(elk, buildElkGraph(model)), model);
   const grid =
     (!model.rootGroupId && model.layout.type === 'grid') ||
     model.groups.some((group) => !group.collapsed && group.layout?.type === 'grid');
