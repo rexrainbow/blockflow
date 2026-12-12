@@ -159,7 +159,7 @@ export class Canvas extends CanvasBase {
 
   /**
    * The Net branch under the pointer. Hit strokes are wide, so the topmost one may belong to a
-   * neighbouring branch: the branch whose drawn line is nearest wins. On a run that several
+   * neighbouring branch or a crossing Net: the drawn line nearest the pointer wins. On a run that several
    * branches draw (a shared trunk, a common rail, a reused receiver rail) the whole Net is
    * selected rather than whichever branch is drawn last.
    */
@@ -179,11 +179,17 @@ export class Canvas extends CanvasBase {
         }
       return best;
     };
-    const branches = L.connections.filter((c) => c.connectionIndex === sel.index).map((c) => ({ c, d: dist(c) }));
-    if (branches.length < 2) return sel;
-    const nearest = Math.min(...branches.map((b) => b.d));
-    const near = branches.filter((b) => b.d <= nearest + 0.5);
-    return near.length > 1 ? { type: 'net', index: sel.index } : { type: 'net', index: sel.index, branch: near[0].c.branchIndex ?? 0 };
+    // Where wires cross or run close, the line nearest the pointer wins, whichever Net's wider
+    // hit stroke is on top; equally near lines of different Nets keep the topmost one.
+    const all = L.connections.map((c) => ({ c, d: dist(c) }));
+    const nearest = Math.min(...all.map((b) => b.d));
+    const nets = new Set(all.filter((b) => b.d <= nearest + 0.5).map((b) => b.c.connectionIndex));
+    const index = nets.size === 1 ? [...nets][0] : sel.index;
+    const branches = all.filter((b) => b.c.connectionIndex === index);
+    const own = Math.min(...branches.map((b) => b.d));
+    const near = branches.filter((b) => b.d <= own + 0.5);
+    if (branches.length < 2) return { type: 'net', index, branch: branches[0]?.c.branchIndex ?? 0 };
+    return near.length > 1 ? { type: 'net', index } : { type: 'net', index, branch: near[0].c.branchIndex ?? 0 };
   }
 
   onDoubleClick(hit, sel) {

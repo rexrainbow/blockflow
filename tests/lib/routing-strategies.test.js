@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { routeFixed } from '../../src/lib/blockchart/layout/fixed.js';
+import { evaluateRoutedTrial } from '../../src/lib/blockchart/layout/routing-trial.js';
+import { routeOrthogonal } from '../../src/lib/shared/orthogonal.js';
 import { connectionStyle } from '../../src/lib/blockchart/styles.js';
 import { routeMetrics } from '../../src/lib/blockchart/layout/route-quality.js';
 import { createDiagramModel } from '../../src/lib/blockchart/index.js';
@@ -66,6 +68,105 @@ function fixture() {
     result: { modules, groups, terminals: [], connections: [{ id: 'Route', style, sections: [{ points }] }] },
   };
 }
+
+test('fixed obstacles follow each wire clearance and are rebuilt after a node moves', () => {
+  const { model, result } = fixture();
+  const first = model.connections[0];
+  for (const [id, strokeWidth] of [
+    ['Wide', 10],
+    ['Narrow', first.style.strokeWidth],
+  ]) {
+    const style = { ...first.style, strokeWidth };
+    model.connections.push({ ...first, id, style });
+    result.connections.push({ ...structuredClone(result.connections[0]), id, style });
+  }
+  const run = () => {
+    const boxes = [];
+    routeFixed(result, model, {
+      search: (a, b, obstacles) => {
+        boxes.push(obstacles.find((box) => box._owner === 'Source'));
+        assert.ok(!obstacles.some((box) => box._owner === 'Frame'));
+        return [a, { x: a.x, y: b.y }, b];
+      },
+    });
+    return boxes;
+  };
+  const [a, wide, b] = run();
+  assert.equal(a, b);
+  assert.equal(wide.width, 34);
+  assert.notEqual(a.width, wide.width);
+  result.modules[0].x += 5;
+  const [moved] = run();
+  assert.equal(moved.x, a.x + 5);
+});
+
+test('overlap retries reuse private ordinary routes and see conflicts introduced by earlier edges', () => {
+  const { result, model } = fixture();
+  const first = result.connections[0];
+  first.sections = [
+    {
+      points: [
+        { x: -50, y: 0 },
+        { x: -50, y: 10 },
+      ],
+    },
+  ];
+  model.connections.push({ ...model.connections[0], id: 'Other' });
+  result.connections.push({
+    ...first,
+    id: 'Other',
+    sections: [
+      {
+        points: [
+          { x: 0, y: 0 },
+          { x: 0, y: 6 },
+        ],
+      },
+    ],
+  });
+  const saved = structuredClone(result);
+  const ordinary = structuredClone(result),
+    ordinaryRoutes = new Map();
+  routeFixed(ordinary, model, { ordinaryRoutes });
+  assert.equal(ordinaryRoutes.size, 2);
+  ordinary.connections[0].sections[0].points.length = 0;
+  const full = structuredClone(result);
+  routeFixed(full, model, { avoidForeignOverlaps: true });
+  const retried = structuredClone(result);
+  const hints = [];
+  routeFixed(retried, model, {
+    ordinaryRoutes,
+    avoidForeignOverlaps: true,
+    search: (...args) => {
+      hints.push(args[5]);
+      return routeOrthogonal(...args);
+    },
+  });
+  assert.ok(hints.length > 0 && hints.every((segments) => segments.length > 0));
+  assert.deepEqual(retried, full);
+  assert.deepEqual(result, saved);
+});
+
+test('a failed overlap repair cannot change the previous successful candidate', () => {
+  const { result, model } = fixture();
+  model.connections.push({ ...model.connections[0], id: 'Other' });
+  result.connections.push({ ...structuredClone(result.connections[0]), id: 'Other' });
+  const ordinary = structuredClone(result),
+    ordinaryRoutes = new Map();
+  routeFixed(ordinary, model, { ordinaryRoutes });
+  const snapshot = structuredClone(ordinary);
+  const accepted = evaluateRoutedTrial(structuredClone(result), model, {
+    routeOptions: {
+      ordinaryRoutes,
+      avoidForeignOverlaps: true,
+      search: () => {
+        throw new Error('no route');
+      },
+    },
+  });
+  assert.equal(accepted, false);
+  assert.deepEqual(ordinary, snapshot);
+});
 
 test('diagnostic reasons cannot activate Container entry or channel strategies', () => {
   const f = fixture(),

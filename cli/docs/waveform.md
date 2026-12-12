@@ -4,7 +4,7 @@ Run examples from the CLI root.
 
 # Waveform CLI
 
-Build `waveform-cli-b2b0904cffcd6acf9a4d` supplies `waveform-edit.mjs` and `waveform.schema.json`.
+Build `waveform-cli-d7b6f7f30c34aa4fe362` supplies `waveform-edit.mjs` and `waveform.schema.json`.
 Requires Node.js 22.12+; the module and CLI run offline after copying the Kit,
 without npm install, a browser or the project checkout. The waveform format is
 separate from Blockchart, Story and VCD. Story chapter waveform documents use this

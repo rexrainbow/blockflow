@@ -63,6 +63,18 @@ soft direction/straightness priorities; satellites receive owner-proximity
 preferences. All state coordinates remain free to change during label-aware ELK
 placement. This is not fixed placement or a new authored group structure.
 
+Within a Worker or Node module instance, placement reuses up to 16 recent ELK
+candidates in least-recently-used order. The key is the complete serialized ELK
+input before placement, including ordered nodes, ports, edges, label reservations,
+priorities, direction and spacing. Each key plus its geometry snapshot may occupy
+up to 262,144 UTF-16 code units. Larger entries bypass the cache. Rejected ELK
+calls can be retried. A new Worker starts with an empty cache.
+
+Hits restore private copies of the frame, node and port geometry and routed
+sections. Current state text, conditions, IDs and styles are applied on each
+request. Conflict checks, candidate scoring, channel compaction and rendering
+still run, including after Undo and Redo.
+
 After mandatory route/label safety checks, candidate quality is compared in order:
 number of collinearly overlapping transition pairs, crossing/contact points,
 overlap length, Manhattan wire length plus bend cost, and area. Contacts away from
@@ -114,9 +126,12 @@ and diagram bounds can change. Label text, wrapping, dimensions and source JSON 
 not change. Captions remain within the exported bounds.
 
 The pass tries at most two sweeps and 96 compression trials, with no additional
-ELK placements. Full label ownership is rechecked after staggering; candidate bands
-use actual multiline dimensions and stroke-aware endpoint clearance. A monotone
-coordinate transform preserves the route topology. A result is accepted only if
+ELK placements. Each trial owns its movable geometry and reuses its route segments
+while labels slide and during the full conflict check. A new trial builds fresh
+segments after moving the routes. Failed trials leave the selected placement
+untouched. Candidate bands use actual multiline dimensions and stroke-aware
+endpoint clearance. A monotone coordinate transform preserves the route topology.
+A result is accepted only if
 one dimension shrinks by at least one unit, neither dimension grows, and wire
 crossings, collinear overlaps, overlap length, bend count and wire length do not
 increase. Otherwise the selected placement is retained. This is best effort, not a

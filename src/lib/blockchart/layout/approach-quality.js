@@ -9,12 +9,13 @@ function issue(a, b, p, q, u, v) {
   if (horizontal !== Math.abs(u.y - v.y) < EPS) return null;
   const axis = horizontal ? 'x' : 'y',
     cross = horizontal ? 'y' : 'x';
+  const required = wireClearance(a, b);
+  const distance = Math.abs(p[cross] - u[cross]);
+  if (distance >= required - EPS) return null;
   const span =
     Math.min(Math.max(p[axis], q[axis]), Math.max(u[axis], v[axis])) -
     Math.max(Math.min(p[axis], q[axis]), Math.min(u[axis], v[axis]));
-  const distance = Math.abs(p[cross] - u[cross]),
-    required = wireClearance(a, b);
-  if (span <= EPS || distance >= required - EPS) return null;
+  if (span <= EPS) return null;
   const ends = (e) => [e.sections[0].points[0], e.sections.at(-1).points.at(-1)];
   if (
     ends(a).some(
@@ -31,15 +32,25 @@ function issue(a, b, p, q, u, v) {
  * perpendicular crossings and a shared fixed endpoint are different cases. */
 export function parallelApproachIssues(edges) {
   const found = [];
-  const segments = edges.map((edge) => sectionSegments(edge.sections));
+  // Use the first point's cross coordinate, just as issue() does. Preserve
+  // edge and segment order for ties and floating-point missing-gap totals.
+  const segments = edges.map((edge) =>
+    sectionSegments(edge.sections).map(([p, q]) => {
+      const horizontal = Math.abs(p.y - q.y) < EPS;
+      return { p, q, horizontal, coordinate: horizontal ? p.y : p.x };
+    }),
+  );
   for (let i = 0; i < edges.length; i++)
     for (let j = i + 1; j < edges.length; j++) {
       const a = edges[i],
         b = edges[j];
       if (net(a) === net(b)) continue;
-      for (const [p, q] of segments[i])
-        for (const [u, v] of segments[j]) {
-          const hit = issue(a, b, p, q, u, v);
+      const required = wireClearance(a, b);
+      for (const s of segments[i])
+        for (const t of segments[j]) {
+          if (s.horizontal !== t.horizontal || Math.abs(s.coordinate - t.coordinate) >= required - EPS)
+            continue;
+          const hit = issue(a, b, s.p, s.q, t.p, t.q);
           if (hit) found.push({ ...hit, a: a.id, b: b.id });
         }
     }

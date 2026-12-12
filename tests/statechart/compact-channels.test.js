@@ -116,6 +116,56 @@ test('no removable channel gap returns the original layout unchanged', async () 
   assert.deepEqual(old, saved);
 });
 
+test('compaction isolates trial geometry and detaches metadata on success', async () => {
+  const old = await baseline(source);
+  const saved = structuredClone(old);
+  const next = compactStatechartChannels(old);
+  assert.ok(next.width < old.width);
+  assert.deepEqual(old, saved);
+  next.transitions[0].style.strokeWidth = 99;
+  next.transitions[0].sections[0].points[0].x = -1;
+  next.states[0].labelBounds.x = -1;
+  next.states[0].style.fillColor = '#123456';
+  assert.deepEqual(old, saved);
+});
+
+test('rejecting the reframed result leaves the original caption and routes intact', async () => {
+  const raw = structuredClone(source);
+  raw.layout.direction = 'right';
+  const old = await baseline(raw);
+  old.caption = { text: 'Test', position: { x: 24, y: 123 } };
+  // Force rejection at the final frame-size guard after the vertical trials.
+  old.height = 1;
+  const saved = structuredClone(old);
+  assert.equal(compactStatechartChannels(old, 'right'), old);
+  assert.deepEqual(old, saved);
+});
+
+test('a label needs exactly one own segment and no foreign segment within the stroke margin', () => {
+  const line = (y) => ({
+    points: [
+      { x: 0, y },
+      { x: 40, y },
+    ],
+  });
+  const edge = {
+    id: 'own',
+    labelBounds: { x: 10, y: 10, width: 20, height: 10 },
+    sections: [line(15)],
+    style: { strokeWidth: 2 },
+  };
+  const other = { id: 'other', sections: [line(25)], style: { strokeWidth: 4 } };
+  const layout = { states: [], transitions: [edge, other] };
+  assert.deepEqual(labelConflicts(layout), []);
+  edge.sections.push(line(17));
+  assert.deepEqual(labelConflicts(layout), [{ labelId: 'own', edgeId: 'own' }]);
+  edge.sections = [line(5)];
+  assert.deepEqual(labelConflicts(layout), [{ labelId: 'own', edgeId: 'own' }]);
+  edge.sections = [line(15)];
+  other.sections = [line(24)];
+  assert.deepEqual(labelConflicts(layout), [{ labelId: 'own', edgeId: 'other' }]);
+});
+
 test('unequal multiline labels and thick strokes retain ownership during compaction', async () => {
   const raw = structuredClone(source);
   raw.diagram.style.transition.fontSize = 15;

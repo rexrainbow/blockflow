@@ -147,6 +147,39 @@ test('stroke-aware spacing includes short positive overlap at a corner', () => {
   assert.ok(issues.some((i) => i.distance === 4 && i.span === 1));
   assert.equal(wireClearance(result.connections[1], result.connections[2]), 7.5);
 });
+test('parallel issue filtering preserves mixed orientation, stroke clearance and pair order', () => {
+  const edge = (id, offset, width) => ({
+    id,
+    netId: id,
+    style: { strokeWidth: 1 },
+    netStyle: { strokeWidth: width },
+    sections: [
+      {
+        points: [
+          { x: 0, y: offset },
+          { x: 40 + offset, y: offset },
+          { x: 40 + offset, y: 40 },
+        ],
+      },
+    ],
+  });
+  const a = edge('a', 0, 1),
+    b = edge('b', 8, 5),
+    c = edge('c', 7, 1);
+  const issues = parallelApproachIssues([a, b, c]);
+  assert.deepEqual(
+    issues.map(({ a, b, distance, required }) => [a, b, distance, required]),
+    [
+      ['a', 'b', 8, 9],
+      ['a', 'b', 8, 9],
+      ['b', 'c', 1, 9],
+      ['b', 'c', 1, 9],
+    ],
+  );
+  assert.equal(parallelApproachIssues([a, edge('d', 7 - 0.5e-6, 1)]).length, 0);
+  assert.equal(parallelApproachIssues([a, edge('e', 7 - 2e-6, 1)]).length, 2);
+});
+
 test('shared same-Net strokes and shared fixed endpoint attachments stay intentional', () => {
   const { model, result } = fixture();
   result.connections[2].netId = result.connections[0].netId;

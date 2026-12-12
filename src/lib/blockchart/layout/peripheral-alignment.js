@@ -14,6 +14,31 @@ import {
 } from './routing-geometry.js';
 
 const nodesOf = (r) => new Map([...r.modules, ...r.groups].map((n) => [n.id, n]));
+function routePosition(draft, model, options) {
+  routeFixed(draft, model, options);
+  routeWorkingConnections(draft, model, options.search);
+}
+
+// Keep both alternatives on the same immutable placement. Only the second
+// draft consumes the first draft's pre-policy routes. A failed first trial
+// leaves no partial route set for the retry.
+function* routedAlternatives(position, model, reason) {
+  const search = createCandidateRouter();
+  const ordinaryRoutes = new Map();
+  for (const avoidForeignOverlaps of [false, true]) {
+    const trial = structuredClone(position);
+    if (
+      evaluateRoutedTrial(trial, model, {
+        route: routePosition,
+        reason,
+        routeOptions: { search, avoidForeignOverlaps, ordinaryRoutes },
+      })
+    )
+      yield trial;
+    else ordinaryRoutes.clear();
+  }
+}
+
 function restoredQuality(result, model) {
   const trial = structuredClone(result);
   if (
@@ -309,27 +334,13 @@ export function alignPeripheralGroups(result, model) {
     const chained = fixed.some((g) => g.layout?.type !== 'grid');
     const downstream = downstreamCandidate(result, model, ref, fixed, units, translation, axis);
     if (downstream) {
-      const route = (draft, routingModel, options) => {
-        routeFixed(draft, routingModel, options);
-        routeWorkingConnections(draft, routingModel, options.search);
-      };
       const baseline = structuredClone(result);
-      if (evaluateRoutedTrial(baseline, model, { route })) {
+      if (evaluateRoutedTrial(baseline, model, { route: routePosition })) {
         const old = chained ? restoredQuality(baseline, model) : quality(baseline);
         if (old) {
           let best = null,
             bestQuality = old;
-          const search = createCandidateRouter();
-          for (const avoidForeignOverlaps of [false, true]) {
-            const trial = structuredClone(downstream);
-            if (
-              !evaluateRoutedTrial(trial, model, {
-                route,
-                reason: 'peripheral-flow-side',
-                routeOptions: { search, avoidForeignOverlaps },
-              })
-            )
-              continue;
+          for (const trial of routedAlternatives(downstream, model, 'peripheral-flow-side')) {
             const q = chained ? restoredQuality(trial, model) : quality(trial);
             if (!q) continue;
             const score = [q.overlaps, q.crossings, q.length, q.bends];
@@ -393,22 +404,9 @@ export function alignPeripheralGroups(result, model) {
     // Placement is selected from actual peer anchors, not from a transient
     // all-Net route score. Compare routing alternatives only at that position.
     candidateSearch: for (const c of candidates.slice(0, 2)) {
-      const search = createCandidateRouter();
       let best = null,
         bestScore = null;
-      for (const avoidForeignOverlaps of [false, true]) {
-        const trial = structuredClone(c.trial);
-        if (
-          !evaluateRoutedTrial(trial, model, {
-            reason: 'peripheral-alignment',
-            routeOptions: { avoidForeignOverlaps, search },
-            route: (draft, routingModel, options) => {
-              routeFixed(draft, routingModel, options);
-              routeWorkingConnections(draft, routingModel, search);
-            },
-          })
-        )
-          continue;
+      for (const trial of routedAlternatives(c.trial, model, 'peripheral-alignment')) {
         const q = quality(trial),
           score = [q.overlaps, q.crossings, q.bends, q.length];
         // These are working routes: semantic cleanup still follows. Preserve a

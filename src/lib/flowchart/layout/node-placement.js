@@ -1,6 +1,9 @@
 import ELK from 'elkjs/lib/elk.bundled.js';
 import { sidePoint, opposite } from '../geometry.js';
 import { textSize } from '../../shared/text.js';
+import { cachePlacements } from './placement-cache.js';
+
+const placeGraph = cachePlacements((graph) => new ELK().layout(graph));
 
 /** Pack attached notes into their owners and convert ELK's nested coordinates to diagram space. */
 export async function placeFlowNodes(model, { measureNode, nodeText }) {
@@ -131,7 +134,7 @@ export async function placeFlowNodes(model, { measureNode, nodeText }) {
         ...(e.label ? { labels: [{ text: e.label, ...textSize(e.label, e.style) }] } : {}),
       })),
   };
-  const laid = await new ELK().layout(graph),
+  const laid = await placeGraph(graph),
     absolute = new Map();
   function collect(n, x = 0, y = 0) {
     const point = { x: x + (n.x ?? 0), y: y + (n.y ?? 0) };

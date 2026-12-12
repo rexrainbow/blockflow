@@ -3,7 +3,7 @@ import { defaultSide } from '../port-sides.js';
 import { routeChannelProposals } from './channel-batch.js';
 import { parallelOverlap } from './grid-channels.js';
 import { lineWidth, obstacleClearance, containerClearance, endpointEscape } from './routing-spacing.js';
-import { netRouteQuality, countSegmentContacts, countStrokeContacts } from './route-quality.js';
+import { netRouteQuality, segmentsContact, countStrokeContacts } from './route-quality.js';
 import {
   EPS,
   sectionSegments,
@@ -22,11 +22,13 @@ const protectedGroup = (g) => g && (g.collapsed || g.portMode === 'boundary' || 
 const net = (e) => e.netId ?? e.id;
 function contacts(edges, changed) {
   let total = 0;
+  const paths = edges.map((e) => sectionSegments(e.sections));
   for (let i = 0; i < edges.length; i++)
-    for (const other of edges.slice(i + 1)) {
-      const edge = edges[i];
-      if (net(edge) !== net(other) && (changed.has(edge.id) || changed.has(other.id)))
-        total += countSegmentContacts(edge.sections, [other]);
+    for (let j = i + 1; j < edges.length; j++) {
+      const edge = edges[i],
+        other = edges[j];
+      if (net(edge) === net(other) || (!changed.has(edge.id) && !changed.has(other.id))) continue;
+      for (const b of paths[j]) for (const a of paths[i]) if (segmentsContact(a, b)) total++;
     }
   return total;
 }
@@ -149,9 +151,7 @@ export function groupProposals(result, compiled, { includeReserved = false, acce
     accessMax: Math.min(...batch.branches.map((b) => b.b[axis] - endpointEscape(b.wire, false))),
     branches: batch.branches,
     route: ({ trial, branch, assignment }) => groupRoute(trial, compiled, batch, branch, assignment),
-    accept: (trial, baseline, changed) => {
-      const q = netRouteQuality(trial),
-        old = netRouteQuality(baseline);
+    accept: (trial, baseline, changed, q = netRouteQuality(trial), old = netRouteQuality(baseline)) => {
       return (
         q.overlaps <= old.overlaps &&
         q.crossings <= old.crossings &&
@@ -222,9 +222,10 @@ function groupRoute(result, compiled, batch, branch, assignment) {
     bounds = owner ? inflate(owner, -clearance) : undefined;
   const obstacles = [...nodes.values()].filter((n) => !exempt.has(n.id)).map((n) => inflate(n, clearance));
   for (const t of result.terminals ?? []) if (!t.style.hidden) obstacles.push(inflate(t.labelBounds, 4));
+  const segments = sectionSegments([{ points }]);
   if (
     !points.every((p) => pointInBounds(p, bounds)) ||
-    obstacles.some((box) => sectionSegments([{ points }]).some(([a, b]) => segmentCrossesInterior(a, b, box)))
+    obstacles.some((box) => segments.some(([a, b]) => segmentCrossesInterior(a, b, box)))
   )
     return null;
   const edge = result.connections.find((e) => e.id === id);

@@ -18,17 +18,16 @@ const inflate = (b, gap) => ({
   width: b.width + 2 * gap,
   height: b.height + 2 * gap,
 });
-function overlapLength(sections, others) {
+function overlapLength(sections, peers) {
   let length = 0;
   for (const [a, b] of sectionSegments(sections))
-    for (const e of others)
-      for (const [c, d] of sectionSegments(e.sections))
-        if (collinearOverlap(a, b, c, d)) {
-          const axis = Math.abs(a.x - b.x) < EPS ? 'y' : 'x';
-          length +=
-            Math.min(Math.max(a[axis], b[axis]), Math.max(c[axis], d[axis])) -
-            Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis]));
-        }
+    for (const [c, d] of peers)
+      if (collinearOverlap(a, b, c, d)) {
+        const axis = Math.abs(a.x - b.x) < EPS ? 'y' : 'x';
+        length +=
+          Math.min(Math.max(a[axis], b[axis]), Math.max(c[axis], d[axis])) -
+          Math.max(Math.min(a[axis], b[axis]), Math.min(c[axis], d[axis]));
+      }
   return length;
 }
 
@@ -116,7 +115,9 @@ export function separateReceiverRails(result, compiled) {
     );
     if (!conflicting && !nearFrame) continue;
     const others = result.connections.filter((e) => e !== edge && net(e) !== net(edge));
-    const originalOverlap = overlapLength(edge.sections, others),
+    // Foreign rails are fixed only while testing tracks for this receiver.
+    const peers = others.flatMap((e) => sectionSegments(e.sections));
+    const originalOverlap = overlapLength(edge.sections, peers),
       originalContacts = countSegmentContacts(edge.sections, others);
     if (!nearFrame && originalOverlap < EPS) continue;
     const exempt = new Set([
@@ -172,7 +173,7 @@ export function separateReceiverRails(result, compiled) {
       )
         continue;
       const sections = [...edge.sections.slice(0, -1), { ...edge.sections.at(-1), points: candidate }];
-      const overlap = overlapLength(sections, others),
+      const overlap = overlapLength(sections, peers),
         contacts = countSegmentContacts(sections, others);
       if (
         (nearFrame ? overlap > originalOverlap + EPS : overlap >= originalOverlap - EPS) ||

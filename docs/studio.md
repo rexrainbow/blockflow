@@ -214,11 +214,21 @@ spacing, channel corridors, distributed corridor tracks; contract:
 [Physical corridor distribution](blockchart-layout.md#physical-corridor-distribution)).
 Studio needs no controls for them: the canvas draws the returned SVG and picks wires
 from the final section points, so a moved rail is picked where it is drawn. A click on a
-Net stroke selects the branch whose line is nearest the pointer, since a neighbouring
-branch's wider hit stroke may be on top. Where several branches draw the same run (a
+Net stroke selects the line nearest the pointer, since the wider hit stroke of a
+neighbouring branch or of a crossing Net may be on top. Lines of different Nets that are
+equally near keep the topmost one. Where several branches draw the same run (a
 shared Boundary trunk, a single rail, a reused receiver rail), the click selects the whole
 Net instead of whichever branch is drawn last; each branch's own stretch selects that
 branch. These records stay in the layout result and are never saved.
+
+## Layout cache
+
+The runtime keeps up to eight completed layouts per Worker
+([layout pipeline](blockchart-layout.md#blockchart-layout-pipeline)). The Studio needs
+nothing for it. Switching views, Undo/Redo and toggling a Net's Placement may return a
+cached result instantly. A revision and view seen before give the identical drawing,
+layout and hit targets, and every result equals a fresh layout of that revision. Replacing
+the Worker clears the cache.
 
 ## Paint-only edits
 

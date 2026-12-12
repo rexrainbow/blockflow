@@ -4,7 +4,7 @@ Run examples from the CLI root.
 
 # Story CLI
 
-Build `story-cli-b2b0904cffcd6acf9a4d` supplies `story-edit.mjs`, `story.schema.json` and `waveform.schema.json` for stepped
+Build `story-cli-d7b6f7f30c34aa4fe362` supplies `story-edit.mjs`, `story.schema.json` and `waveform.schema.json` for stepped
 Blockchart presentations. Node.js 22.12+ suffices. The single module includes the
 Blockchart layout/renderer and the existing Story player, CSS and page assembly.
 

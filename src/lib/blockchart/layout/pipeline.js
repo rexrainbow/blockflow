@@ -1,5 +1,5 @@
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { signalModel, finishSignals } from './signals.js';
+import { finishSignals } from './signals.js';
 import { buildElkGraph } from './elk-graph.js';
 import { placeRoot } from './root-placement.js';
 import { readElkResult } from './elk-result.js';
@@ -78,8 +78,7 @@ function completeLayout({ result, model }) {
 }
 
 /** One pass over a private compiled model; authoring data is never mutated. */
-export async function layoutPass(input, receivers) {
-  const model = signalModel(input, receivers);
+export async function layoutPass(model) {
   const elk = new ELK();
   const result = readElkResult(await placeRoot(elk, buildElkGraph(model)), model);
   const grid =

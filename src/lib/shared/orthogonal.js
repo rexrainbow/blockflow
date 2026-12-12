@@ -6,19 +6,106 @@ const opposite = (a, b) => a && b && a !== b && axis(a) === axis(b);
 const stepX = [-1, 1, 0, 0];
 const stepY = [0, 0, -1, 1];
 
-// Filter lazily and in input order so parallel penalties sum in the same order.
-// Limit retained references on long, narrow grids spanned by many obstacles.
-function candidatesByCoordinate(coordinates, items, matches, budget) {
-  const lists = new Array(coordinates.length);
-  return (index) => {
-    if (lists[index]) return lists[index];
-    const candidates = items.filter((item) => matches(item, coordinates[index]));
-    if (candidates.length <= budget) {
-      lists[index] = candidates;
-      budget -= candidates.length;
-    }
-    return candidates;
+// Reuse only numeric storage. Large searches allocate their own arrays so a
+// single complex diagram cannot pin a large workspace for the Worker lifetime.
+const maxRetainedNodes = 16384;
+let spare;
+function workspace(nodes, stride) {
+  if (spare && nodes <= spare.horizontal.length && nodes * stride <= spare.dist.length) {
+    const buffers = spare;
+    spare = undefined;
+    buffers.horizontal.fill(0, 0, nodes);
+    buffers.vertical.fill(0, 0, nodes);
+    return buffers;
+  }
+  const capacity = nodes > maxRetainedNodes ? nodes : 2 ** Math.ceil(Math.log2(nodes));
+  return {
+    horizontal: new Float64Array(capacity),
+    vertical: new Float64Array(capacity),
+    dist: new Float64Array(capacity * stride),
+    previous: new Int32Array(capacity * stride),
+    remaining: new Uint8Array(capacity),
   };
+}
+
+// Index of the first coordinate >= value (or > value for an open lower bound).
+function boundary(coordinates, value, open = false) {
+  let lo = 0,
+    hi = coordinates.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (coordinates[mid] < value || (open && coordinates[mid] === value)) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Mark a half-open rectangle by its corners, then recover coverage with
+// prefix sums. Even overlapping obstacles on tall, narrow grids cost only
+// four updates each, plus one scan of the bounded routing grid.
+function mark(costs, width, left, right, top, bottom) {
+  if (left >= right || top >= bottom) return;
+  const start = top * width,
+    end = bottom * width;
+  costs[start + left]++;
+  if (right < width) costs[start + right]--;
+  if (end < costs.length) {
+    costs[end + left]--;
+    if (right < width) costs[end + right]++;
+  }
+}
+
+function resolveBlocks(costs, width, nodes, columns) {
+  columns.fill(0, 0, width);
+  for (let base = 0; base < nodes; base += width) {
+    let sum = 0;
+    for (let x = 0; x < width; x++) {
+      columns[x] += costs[base + x];
+      sum += columns[x];
+      costs[base + x] = sum ? Infinity : 0;
+    }
+  }
+}
+
+// Each cell stores the cost of its right and downward links. An obstacle
+// blocks links crossing its open interior, including links with both ends
+// on the perimeter. This also blocks all approaches to an interior point.
+function blockLinks(X, Y, buffers, obstacles) {
+  if (!obstacles.length) return;
+  // Borrow the first row of the distance array before search initializes it.
+  const { horizontal, vertical, dist } = buffers;
+  const width = X.length;
+  for (const r of obstacles) {
+    const left = boundary(X, r.x + eps, true),
+      right = boundary(X, r.x + r.width - eps),
+      top = boundary(Y, r.y + eps, true),
+      bottom = boundary(Y, r.y + r.height - eps);
+    mark(horizontal, width, Math.max(0, left - 1), right, top, bottom);
+    // The original visibility test treats a sub-epsilon Y step as horizontal.
+    // Only crossing a strip with no interior row can differ from that test.
+    if (top === bottom && top > 0 && top < Y.length && Y[top] - Y[top - 1] < eps) continue;
+    mark(vertical, width, left, right, Math.max(0, top - 1), bottom);
+  }
+  resolveBlocks(horizontal, width, width * Y.length, dist);
+  resolveBlocks(vertical, width, width * Y.length, dist);
+}
+
+// Accumulate parallel ink in authoring order. Only overlapping links on
+// tracks less than 12 units away contribute, with exact (not epsilon) axes.
+function addParallelCosts(costs, tracks, along, trackStep, linkStep, offset, a, b) {
+  const lo = Math.min(a, b),
+    hi = Math.max(a, b),
+    first = Math.max(0, boundary(along, lo, true) - 1),
+    end = Math.min(along.length - 1, boundary(along, hi));
+  if (first >= end) return;
+  let start = boundary(tracks, offset);
+  while (start > 0 && offset - tracks[start - 1] < 12) start--;
+  for (let t = start; t < tracks.length && tracks[t] - offset < 12; t++) {
+    for (let i = first; i < end; i++) {
+      const overlap = Math.min(along[i + 1], hi) - Math.max(along[i], lo);
+      costs[t * trackStep + i * linkStep] += 10 * Math.max(0, overlap);
+    }
+  }
 }
 
 /** Endpoint directions describe travel before start and after end, not outward target normals. */
@@ -35,6 +122,10 @@ export function routeOrthogonal(
     endHeading = heading(endDirection);
   const oriented = Boolean(startHeading || endHeading),
     stride = oriented ? 5 : 3;
+  let minX = Math.min(start.x, end.x),
+    maxX = Math.max(start.x, end.x),
+    minY = Math.min(start.y, end.y),
+    maxY = Math.max(start.y, end.y);
   const xs = new Set([start.x, end.x]),
     ys = new Set([start.y, end.y]);
   for (const r of obstacles) {
@@ -42,6 +133,10 @@ export function routeOrthogonal(
     xs.add(r.x + r.width);
     ys.add(r.y);
     ys.add(r.y + r.height);
+    minX = Math.min(minX, r.x, r.x + r.width);
+    maxX = Math.max(maxX, r.x, r.x + r.width);
+    minY = Math.min(minY, r.y, r.y + r.height);
+    maxY = Math.max(maxY, r.y, r.y + r.height);
   }
   for (const [a, b] of avoid) {
     if (a.x === b.x) {
@@ -52,16 +147,6 @@ export function routeOrthogonal(
       ys.add(a.y - 16);
       ys.add(a.y + 16);
     }
-  }
-  let minX = Math.min(start.x, end.x),
-    maxX = Math.max(start.x, end.x),
-    minY = Math.min(start.y, end.y),
-    maxY = Math.max(start.y, end.y);
-  for (const r of obstacles) {
-    minX = Math.min(minX, r.x, r.x + r.width);
-    maxX = Math.max(maxX, r.x, r.x + r.width);
-    minY = Math.min(minY, r.y, r.y + r.height);
-    maxY = Math.max(maxY, r.y, r.y + r.height);
   }
   xs.add(minX - clearance);
   xs.add(maxX + clearance);
@@ -81,79 +166,23 @@ export function routeOrthogonal(
     from = Y.indexOf(start.y) * width + X.indexOf(start.x),
     to = Y.indexOf(end.y) * width + X.indexOf(end.x);
 
-  const obstaclesInColumn = candidatesByCoordinate(
-    X,
-    obstacles,
-    (r, x) => x > r.x + eps && x < r.x + r.width - eps,
-    nodes,
-  );
-  const obstaclesInRow = candidatesByCoordinate(
-    Y,
-    obstacles,
-    (r, y) => y > r.y + eps && y < r.y + r.height - eps,
-    nodes,
-  );
-  const avoidInColumn = candidatesByCoordinate(
-    X,
-    avoid,
-    ([u, v], x) => u.x === v.x && Math.abs(x - u.x) < 12,
-    nodes,
-  );
-  const avoidInRow = candidatesByCoordinate(
-    Y,
-    avoid,
-    ([u, v], y) => u.y === v.y && Math.abs(y - u.y) < 12,
-    nodes,
-  );
-
-  const valid = new Uint8Array(nodes);
-  const allowed = (id) => {
-    if (!valid[id]) {
-      const xi = id % width,
-        yi = Math.floor(id / width),
-        y = Y[yi];
-      valid[id] = obstaclesInColumn(xi).some((r) => y > r.y + eps && y < r.y + r.height - eps) ? 1 : 2;
-    }
-    return valid[id] === 2;
+  const inside = (id) => {
+    const x = X[id % width],
+      y = Y[Math.floor(id / width)];
+    return obstacles.some(
+      (r) => x > r.x + eps && x < r.x + r.width - eps && y > r.y + eps && y < r.y + r.height - eps,
+    );
   };
-  const links = new Float64Array(nodes * 2).fill(NaN);
-  const linkCost = (id, next, ax, ay, bx, by) => {
-    const key = Math.min(id, next) * 2 + (ay === by ? 0 : 1);
-    const cached = links[key];
-    if (!Number.isNaN(cached)) return cached;
-    // Obstacle interiors use the geometry epsilon; parallel ink requires an exact axis.
-    if (Math.abs(ay - by) < eps) {
-      const lo = Math.min(ax, bx),
-        hi = Math.max(ax, bx);
-      for (const r of obstaclesInRow(Math.floor(id / width)))
-        if (hi > r.x + eps && lo < r.x + r.width - eps) return (links[key] = Infinity);
-    } else {
-      const lo = Math.min(ay, by),
-        hi = Math.max(ay, by);
-      for (const r of obstaclesInColumn(id % width))
-        if (hi > r.y + eps && lo < r.y + r.height - eps) return (links[key] = Infinity);
-    }
-    let penalty = 0;
-    if (ax === bx)
-      for (const [u, v] of avoidInColumn(id % width))
-        penalty +=
-          10 *
-          Math.max(
-            0,
-            Math.min(Math.max(ay, by), Math.max(u.y, v.y)) - Math.max(Math.min(ay, by), Math.min(u.y, v.y)),
-          );
-    if (ay === by)
-      for (const [u, v] of avoidInRow(Math.floor(id / width)))
-        penalty +=
-          10 *
-          Math.max(
-            0,
-            Math.min(Math.max(ax, bx), Math.max(u.x, v.x)) - Math.max(Math.min(ax, bx), Math.min(u.x, v.x)),
-          );
-    return (links[key] = penalty);
-  };
-  if (from < 0 || to < 0 || !allowed(from) || !allowed(to))
+  if (from < 0 || to < 0 || inside(from) || inside(to))
     throw new Error('Endpoint access is obstructed. Increase spacing or change attachment sides.');
+
+  const buffers = workspace(nodes, stride);
+  const { horizontal, vertical, dist, previous } = buffers;
+  blockLinks(X, Y, buffers, obstacles);
+  for (const [a, b] of avoid) {
+    if (a.x === b.x) addParallelCosts(vertical, X, Y, 1, width, a.x, a.y, b.y);
+    if (a.y === b.y) addParallelCosts(horizontal, Y, X, width, 1, a.y, a.x, b.x);
+  }
 
   // Equal costs keep their heap position. Prefer the left child on a tie.
   let heapKeys = new Int32Array(Math.min(1024, nodes * stride)),
@@ -202,13 +231,22 @@ export function routeOrthogonal(
       heapCosts[i] = lastCost;
     }
   };
-  const dist = new Float64Array(nodes * stride).fill(Infinity),
-    previous = new Int32Array(nodes * stride).fill(-1);
+  dist.fill(Infinity, 0, nodes * stride);
   const initial = from * stride + startHeading;
   const initialCost =
     from === to && startHeading && endHeading && axis(startHeading) !== axis(endHeading) ? 20 : 0;
+  // A predecessor is read only after its state gets a finite distance.
+  previous[initial] = -1;
   dist[initial] = initialCost;
   push(initial, initialCost);
+  // One bit per departure in left, right, up, down order. An undirected
+  // state can continue straight along either direction of its axis.
+  const remaining = buffers.remaining;
+  remaining.fill(15, 0, nodes);
+  const straight = oriented ? [0, 1, 2, 4, 8] : [0, 3, 12];
+  const back = oriented ? [0, 2, 1, 8, 4] : [0, 0, 0];
+  const steps = [-1, 1, -width, width];
+  const dirs = oriented ? [1, 2, 3, 4] : [1, 1, 2, 2];
   let finish = -1;
   while (size) {
     pop();
@@ -221,32 +259,39 @@ export function routeOrthogonal(
       finish = currentKey;
       break;
     }
+    // Dijkstra settles arrivals in nondecreasing cost. Once a departure
+    // was tried, a later turn into that same state cannot improve it.
+    // Keep straight continuations (they save a bend) and any departure
+    // that was forbidden as an immediate reversal on all earlier visits.
+    const mask = (remaining[id] | straight[dir]) & ~back[dir];
+    remaining[id] &= back[dir];
     const x = id % width,
       y = Math.floor(id / width),
       ax = X[x],
       ay = Y[y];
-    for (let n = 0; n < 4; n++) {
+    for (let m = mask; m; m &= m - 1) {
+      // Visit the lowest bit first to preserve heap ties.
+      const n = 31 - Math.clz32(m & -m);
       const nx = x + stepX[n],
-        ny = y + stepY[n],
-        nextHeading = n + 1;
+        ny = y + stepY[n];
       if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
-      const next = ny * width + nx;
-      const nextDir = oriented ? nextHeading : axis(nextHeading);
-      if (oriented && opposite(dir, nextHeading)) continue;
-      if (next === to && opposite(nextHeading, endHeading)) continue;
-      if (!allowed(next)) continue;
+      const next = id + steps[n],
+        nextDir = dirs[n];
+      if (next === to && opposite(n + 1, endHeading)) continue;
+      const key = next * stride + nextDir;
+      // Distance, parallel penalties and both bend charges are nonnegative.
+      if (dist[key] <= currentCost) continue;
       const bx = X[nx],
         by = Y[ny];
-      const parallelCost = linkCost(id, next, ax, ay, bx, by);
+      const parallelCost = n < 2 ? horizontal[Math.min(id, next)] : vertical[Math.min(id, next)];
       if (!Number.isFinite(parallelCost)) continue;
       const cost =
-          currentCost +
-          Math.abs(ax - bx) +
-          Math.abs(ay - by) +
-          parallelCost +
-          (dir && dir !== nextDir ? 20 : 0) +
-          (next === to && endHeading && nextDir !== endHeading ? 20 : 0),
-        key = next * stride + nextDir;
+        currentCost +
+        Math.abs(ax - bx) +
+        Math.abs(ay - by) +
+        parallelCost +
+        (dir && dir !== nextDir ? 20 : 0) +
+        (next === to && endHeading && nextDir !== endHeading ? 20 : 0);
       if (cost < dist[key]) {
         dist[key] = cost;
         previous[key] = currentKey;
@@ -254,6 +299,7 @@ export function routeOrthogonal(
       }
     }
   }
+  if (nodes <= maxRetainedNodes) spare = buffers;
   if (finish < 0)
     throw new Error('No clear orthogonal route exists. Increase spacing or change attachment sides.');
   // Create path points only during reconstruction. A loop revisits the same point object.

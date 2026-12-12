@@ -1,4 +1,4 @@
-import { labelConflicts, segmentCrossesBox, segments } from './label-conflicts.js';
+import { labelConflicts, labelPathClear, segmentCrossesBox, transitionPaths } from './label-conflicts.js';
 import { routeQuality } from './topology.js';
 import { textSize } from '../shared/text.js';
 
@@ -7,32 +7,30 @@ const inflate = (b, n) => ({ x: b.x - n, y: b.y - n, width: b.width + 2 * n, hei
 const overlaps = (a, b) =>
   a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 
-function clearLabel(layout, edge, box) {
-  if (layout.states.some((s) => overlaps(inflate(box, 4), s))) return false;
-  for (const other of layout.transitions) {
-    if (other !== edge && other.labelBounds && overlaps(inflate(box, 4), other.labelBounds)) return false;
-    const hits = segments(other).filter(([a, b]) =>
-      segmentCrossesBox(a, b, box, other === edge ? 0 : 3 + other.style.strokeWidth / 2),
-    );
-    if (other === edge ? hits.length !== 1 : hits.length) return false;
+function clearLabel(states, paths, edge, box) {
+  const padded = inflate(box, 4);
+  if (states.some((s) => overlaps(padded, s))) return false;
+  for (const [other, path] of paths) {
+    if (other !== edge && other.labelBounds && overlaps(padded, other.labelBounds)) return false;
+    if (!labelPathClear(path, box, other === edge, other)) return false;
   }
   return true;
 }
 
 // Slide text only on its current supporting line, never onto a different branch.
-function staggerLabels(layout, axis) {
+function staggerLabels(layout, axis, paths) {
   const along = axis === 'x' ? 'y' : 'x',
     extent = along === 'y' ? 'height' : 'width';
-  const labels = layout.transitions.filter((e) => e.labelBounds);
+  const labels = paths.filter(([edge]) => edge.labelBounds);
   for (let pass = 0; pass < 2; pass++) {
-    for (const edge of labels) {
-      if (clearLabel(layout, edge, edge.labelBounds)) continue;
+    for (const [edge, path] of labels) {
+      if (clearLabel(layout.states, paths, edge, edge.labelBounds)) continue;
       const box = edge.labelBounds,
         center = edge.labelPosition;
       const margin = Math.max(14, edge.style.fontSize, edge.arrow ? edge.style.strokeWidth * 3 + 3 : 0),
         half = box[extent] / 2;
       const candidates = [];
-      for (const [a, b] of segments(edge)) {
+      for (const [a, b] of path) {
         if (
           Math.abs(a[axis] - b[axis]) > EPS ||
           Math.abs(a[axis] - center[axis]) > EPS ||
@@ -43,7 +41,7 @@ function staggerLabels(layout, axis) {
         const hi = Math.max(a[along], b[along]) - half - margin;
         const positions = [center[along], (lo + hi) / 2, lo, hi];
         // Candidate bands account for unequal and multiline text, not fixed rows.
-        for (const other of labels)
+        for (const [other] of labels)
           if (other !== edge) {
             const r = other.labelBounds;
             positions.push(r[along] - half - 8, r[along] + r[extent] + half + 8);
@@ -55,35 +53,41 @@ function staggerLabels(layout, axis) {
           candidates.push({ ...box, [along]: box[along] + delta });
         }
       }
-      const next = candidates.find((b) => clearLabel(layout, edge, b));
+      const next = candidates.find((b) => clearLabel(layout.states, paths, edge, b));
       if (next) {
         center[along] += next[along] - box[along];
         edge.labelBounds = next;
       }
     }
   }
-  return labels.every((e) => clearLabel(layout, e, e.labelBounds));
+  return labels.every(([e]) => clearLabel(layout.states, paths, e, e.labelBounds));
+}
+
+function shiftLabel(item, axis, delta) {
+  item.labelPosition = { ...item.labelPosition, [axis]: item.labelPosition[axis] + delta };
+  item.labelBounds = { ...item.labelBounds, [axis]: item.labelBounds[axis] + delta };
 }
 
 // A monotone coordinate transform preserves wire topology. Never shorten a state.
+// Trials own their geometry. Styles and other metadata remain read-only until framing.
 function squeeze(layout, axis, a, b, amount) {
-  const result = structuredClone(layout);
   const map = (x) => (x <= a ? x + amount : x >= b ? x : b - ((b - x) * (b - a - amount)) / (b - a));
-  for (const state of result.states) {
+  const states = layout.states.map((state) => {
     const delta = map(state[axis]) - state[axis];
-    state[axis] += delta;
-    state.labelPosition[axis] += delta;
-    state.labelBounds[axis] += delta;
-  }
-  for (const edge of result.transitions) {
-    for (const section of edge.sections) for (const p of section.points) p[axis] = map(p[axis]);
-    if (edge.labelBounds) {
-      const delta = map(edge.labelPosition[axis]) - edge.labelPosition[axis];
-      edge.labelPosition[axis] += delta;
-      edge.labelBounds[axis] += delta;
-    }
-  }
-  return result;
+    const moved = { ...state, [axis]: state[axis] + delta };
+    shiftLabel(moved, axis, delta);
+    return moved;
+  });
+  const transitions = layout.transitions.map((edge) => {
+    const sections = edge.sections.map((section) => ({
+      ...section,
+      points: section.points.map((p) => ({ ...p, [axis]: map(p[axis]) })),
+    }));
+    const moved = { ...edge, sections };
+    if (edge.labelBounds) shiftLabel(moved, axis, map(edge.labelPosition[axis]) - edge.labelPosition[axis]);
+    return moved;
+  });
+  return { ...layout, states, transitions };
 }
 
 function gaps(layout, axis) {
@@ -188,7 +192,9 @@ export function compactStatechartChannels(input, direction = 'down', nodeSpacing
       for (let round = 0; round < 8 && hi - lo >= 0.5 && budget-- > 0; round++) {
         const amount = round ? (lo + hi) / 2 : hi;
         const trial = squeeze(current, axis, a, b, amount);
-        if (stateSpacingSafe(trial) && staggerLabels(trial, axis) && !labelConflicts(trial).length) {
+        // Only labels move during staggering. Discard the paths before the next squeeze.
+        const paths = stateSpacingSafe(trial) && transitionPaths(trial);
+        if (paths && staggerLabels(trial, axis, paths) && !labelConflicts(trial, paths).length) {
           lo = amount;
           best = trial;
         } else hi = amount;
@@ -202,6 +208,8 @@ export function compactStatechartChannels(input, direction = 'down', nodeSpacing
     if (!progress) break;
   }
   if (!accepted) return input;
+  // Detach the caption before framing and all remaining metadata before returning.
+  current = structuredClone(current);
   frame(current, axis);
   const after = routeQuality(current);
   if (

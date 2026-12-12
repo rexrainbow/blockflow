@@ -4,7 +4,7 @@ Run examples from the CLI root.
 
 # Blockchart CLI
 
-Build: `blockchart-cli-b2b0904cffcd6acf9a4d`
+Build: `blockchart-cli-d7b6f7f30c34aa4fe362`
 
 Use this kit to turn a screenshot or a text description into editable Blockchart JSON and
 an automatically laid-out SVG. The agent interprets the source and writes JSON; the

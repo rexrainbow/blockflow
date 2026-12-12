@@ -1,4 +1,4 @@
-/* waveform-cli-b2b0904cffcd6acf9a4d */
+/* waveform-cli-d7b6f7f30c34aa4fe362 */
 import { mkdir as e, open as t, readFile as n, realpath as r, rename as i, stat as a, unlink as o, writeFile as s } from "node:fs/promises";
 import { randomUUID as c } from "node:crypto";
 import { dirname as l, resolve as u } from "node:path";
@@ -2123,7 +2123,7 @@ async function We(e, r, s) {
 	}
 }
 // src/cli/waveform-edit.js
-var Ge = "waveform-cli-b2b0904cffcd6acf9a4d";
+var Ge = "waveform-cli-d7b6f7f30c34aa4fe362";
 function Ke(e) {
 	let t = x(e);
 	return {

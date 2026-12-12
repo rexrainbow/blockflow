@@ -4,7 +4,7 @@ Run examples from the CLI root.
 
 # Flowchart CLI
 
-Build: `flowchart-cli-35e8f20ac57998c7c0e0`
+Build: `flowchart-cli-15db24bf7e9d93d65017`
 
 Use `flowchart-convert.mjs` for process diagrams. `flowchart.schema.json` is the standalone
 JSON Schema Draft 2020-12; it has no dependency on the Blockchart Schema. The validator

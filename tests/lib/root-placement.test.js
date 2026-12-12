@@ -74,22 +74,39 @@ test('root cache evicts by recent use and skips failed or oversized results', as
   await assert.rejects(placeRoot(failed, first), /placement failed/);
   await placeRoot(elk, first);
   await placeRoot(elk, second);
-  for (let i = 0; i < 6; i++) await placeRoot(elk, graph('fill' + i));
+  for (let i = 0; i < 18; i++) await placeRoot(elk, graph('fill' + i));
   await placeRoot(elk, first);
   await placeRoot(elk, graph('extra'));
   await placeRoot(elk, first);
-  assert.equal(elk.calls, 9);
+  assert.equal(elk.calls, 21);
   await placeRoot(elk, second);
-  assert.equal(elk.calls, 10);
+  assert.equal(elk.calls, 22);
 
   const large = 'x'.repeat(256 * 1024);
   await placeRoot(elk, graph(large));
   await placeRoot(elk, graph(large));
-  assert.equal(elk.calls, 12);
+  assert.equal(elk.calls, 24);
   const bigResult = {
     layout: async (input) => ({ ...(await elk.layout(input)), labels: [{ text: large }] }),
   };
   await placeRoot(bigResult, graph('large result'));
   await placeRoot(bigResult, graph('large result'));
-  assert.equal(elk.calls, 14);
+  assert.equal(elk.calls, 26);
+});
+
+test('root placements share the aggregate budget and overlapping misses count only once', async () => {
+  const elk = countingElk();
+  // Each key plus snapshot is about 220 Ki units. Nine fit, ten do not.
+  const large = (i) => ({ ...graph('budget' + i), padding: 'x'.repeat(110 * 1024) });
+  const [a, b] = await Promise.all([placeRoot(elk, large(0)), placeRoot(elk, large(0))]);
+  assert.notEqual(a, b);
+  assert.deepEqual(a, b);
+  for (let i = 1; i < 9; i++) await placeRoot(elk, large(i));
+  await placeRoot(elk, large(0));
+  assert.equal(elk.calls, 10);
+  await placeRoot(elk, large(9));
+  await placeRoot(elk, large(0));
+  assert.equal(elk.calls, 11);
+  await placeRoot(elk, large(1));
+  assert.equal(elk.calls, 12);
 });

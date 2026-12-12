@@ -168,6 +168,24 @@ test('Auto freezes the first-pass long-branch selection and Never omits receiver
   assert.deepEqual(auto, await layoutDiagram(createDiagramModel(raw)), 'two passes are deterministic');
 });
 
+test('Auto uses the strict threshold on the complete first-pass route, including signal sections', async () => {
+  const raw = sample('down');
+  for (const edge of raw.connections.filter((e) => e.label)) edge.style.label.repeatAtEnd = 'never';
+  const first = await layoutDiagram(createDiagramModel(raw));
+  const branch = first.connections[1];
+  assert.ok(branch.sections.length > 1);
+  const length = routeLength(branch);
+  for (const delta of [0, -0.001, 0.001]) {
+    Object.assign(raw.connections[1].style.label, { repeatAtEnd: 'auto', longThreshold: length + delta });
+    const layout = await layoutDiagram(createDiagramModel(raw));
+    assert.equal(
+      layout.connections[1].labelInstances.some((label) => label.role === 'end'),
+      delta < 0,
+    );
+    if (delta >= 0) assert.deepEqual(layout.connections[1].sections, branch.sections);
+  }
+});
+
 test('Receiver footprints survive nested boundary faces and group views', async () => {
   const raw = JSON.parse(
     await readFile(new URL('../fixtures/boundary-minimal.json', import.meta.url), 'utf8'),

@@ -11,6 +11,7 @@ import {
 import {
   routeMetrics,
   netRouteQuality,
+  createBatchQuality,
   countSegmentContacts,
   countStrokeContacts,
 } from '../../src/lib/blockchart/layout/route-quality.js';
@@ -80,6 +81,67 @@ test('Net statistics deduplicate segmented crossings and overlapping Net pairs',
   const c = edge('c', [p(2, 0), p(5, 0), p(8, 0)]);
   assert.equal(netRouteQuality({ connections: [a, c] }).overlaps, 1);
   assert.equal(netRouteQuality({ connections: [a, { ...c, netId: 'bus' }] }).overlaps, 0);
+});
+
+test('channel quality preserves every fan-out contributor until the last one moves', () => {
+  const horizontal = (id, y) => edge(id, [p(0, y), p(10, y)], 'bus');
+  const a = horizontal('a', 0),
+    b = horizontal('b', 0);
+  const c = edge('c', [p(2, 0), p(4, 0), p(8, 0)]);
+  const d = edge('d', [p(5, -1), p(5, 1)]);
+  const base = { connections: [a, b, c, d] };
+  const quality = createBatchQuality(base);
+  const overlaps = [];
+  const original = netRouteQuality(base, (pair, start) => overlaps.push([pair, start]));
+  assert.deepEqual(quality(base), original);
+  assert.equal(original.overlaps, 1);
+  assert.equal(original.crossings, 2);
+  assert.equal(overlaps.length, 4);
+  assert.ok(overlaps.every(([pair]) => pair === '["bus","c"]'));
+  assert.equal(overlaps[0][1], a.sections[0].points[0]);
+  assert.equal(overlaps[2][1], b.sections[0].points[0]);
+  const trial = { connections: [horizontal('a', 3), b, c, d] };
+  assert.deepEqual(quality(trial), original);
+  trial.connections[1] = horizontal('b', 3);
+  assert.deepEqual(quality(trial), { ...original, overlaps: 0, crossings: 1 });
+  assert.deepEqual(quality(base), original);
+});
+
+test('batch scores match full scans for any changed subset and a new baseline after publication', () => {
+  const edges = [
+    edge('a', [p(0, 0), p(10, 0)]),
+    edge('b', [p(1, 0.0000005), p(9, 0.0000005)]),
+    edge('c', [p(4, -3), p(4, 3)]),
+    edge('d', [p(2, 0), p(2, 4)]),
+  ];
+  const moved = [
+    edge('a', [p(0, 3), p(10, 3)]),
+    edge('b', [p(1, 3), p(9, 3)]),
+    edge('c', [p(6, 1), p(6, 5)]),
+    edge('d', [p(2, 0), p(6, 0)]),
+  ];
+  moved[3].sections.push({ points: [p(6, 1), p(6, 5)] });
+  const base = { connections: edges };
+  const quality = createBatchQuality(base);
+  for (let mask = 0; mask < 1 << edges.length; mask++) {
+    const trial = { connections: edges.map((e, i) => (mask & (1 << i) ? moved[i] : e)) };
+    assert.deepEqual(quality(trial), netRouteQuality(trial));
+  }
+  const before = quality(base);
+  edges[0].sections = moved[0].sections;
+  const next = createBatchQuality(base);
+  assert.notDeepEqual(next(base), before);
+  assert.deepEqual(next(base), netRouteQuality(base));
+});
+
+test('dense shared overlaps cannot truncate the batch score', () => {
+  const edges = Array.from({ length: 200 }, (_, i) =>
+    edge(String(i), [p(0, 0), p(10, 0)], i < 100 ? 'bus' : 'peer'),
+  );
+  edges.push(edge('end', [p(4, -1), p(4, 1)]));
+  const quality = createBatchQuality({ connections: edges });
+  const trial = { connections: [edge('first', [p(0, 2), p(10, 2)]), ...edges.slice(1)] };
+  assert.deepEqual(quality(trial), netRouteQuality(trial));
 });
 
 test('edge bounds preserve epsilon collinearity and contacts from wide strokes', () => {

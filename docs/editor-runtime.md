@@ -138,15 +138,22 @@ feedback also runs full layout if a rename changes the endpoint ordering used
 to assign lanes. The comparison preserves literal keys that can collide with
 internal signal names or JavaScript object properties.
 
-A new Worker or a cache miss computes a full layout from the same request.
+When repainting is unavailable, the Worker calls `layoutDiagram`. Its
+[completed-layout cache](blockchart-layout.md#blockchart-layout-pipeline) can
+reuse an identical normalized view, including during Undo, Redo and view changes.
+Ordinary minimum-width edits may also reuse a result if geometry and Port
+positions are unchanged. Auto receiver selection can still require a first pass.
+Send the normal layout request for width edits.
+The Worker validates each request, attaches the current hit targets and renders
+SVG even on a hit. Terminating the Worker also discards its cached layouts.
 Use ordinary requests for document replacement and explicit re-layout. Errors,
 latest-revision delivery and persistence use the existing authoring protocol.
 
 For a DOM-free adapter, create one `createLayoutJobRunner()` from
 `src/editor/blockchart/layout-job.js` per editor session. Its returned async
-function takes the same Worker message. A new runner starts with an empty
-cache. The existing standalone `runLayoutJob(data)` always computes a full
-layout. Each reply owns its layout data.
+function takes the same Worker message. A new runner starts without a paint
+baseline. The standalone `runLayoutJob(data)` always calls `layoutDiagram` and
+shares its runtime cache but has no paint baseline. Each reply owns its layout data.
 
 The normal factory creates the domain module Worker with `new URL` relative to the
 factory module. The offline factory imports that same entry with `?worker&inline`.
@@ -203,12 +210,24 @@ authoring document before committing to History.
 ## Flowchart Worker protocol
 
 `src/editor/flowchart/services/layout.js` exports
-`new LayoutService(onResult)` and uses `request(document)`, the shared 180 ms debounce,
-invalidation and disposal semantics. It sends `{ document, revision }` to its own
+`new LayoutService(onResult)` and uses `request(document)` with shared invalidation
+and disposal semantics. It sends `{ document, revision }` to its own
 module/inline Worker. `runLayoutJob` has the same ignored-envelope/error contract
 as Blockchart and returns `{ revision, layout, svg }` on success. `svg` equals the
 `text` from `convertFlowchart(document, { format: 'svg' })`, including its final
 newline. The authoring document is unchanged.
+
+Requests normally wait 180 ms. An idle Worker with a matching successful result
+can receive a request on the next timer turn (0 ms). The service compares normalized
+geometry for scheduling only. The Worker independently validates each document and
+checks its own last successful route snapshot. Replacing the Worker starts cold.
+
+Paint changes and node or note label edits that preserve measured dimensions can
+reuse routes. The Worker refreshes text bounds, styles, caption, viewport and SVG
+on a private copy. Group and edge labels, stroke widths, font sizes, endpoints,
+ordering and layout options trigger routing again. The [placement cache](flowchart.md)
+can still skip ELK when its full input matches. Failed jobs and superseded replies
+cannot replace the last successful snapshot.
 
 Layout nodes/groups retain their authoring `id`. Each layout edge has `editorKey`
 equal to its runtime `id`: its explicit authoring ID or `edge_${index + 1}`. Metadata

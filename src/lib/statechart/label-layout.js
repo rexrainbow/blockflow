@@ -2,9 +2,12 @@ import ELK from 'elkjs/lib/elk.bundled.js';
 import { nodeText, simplifyOrthogonalPoints } from '../flowchart/geometry.js';
 import { textSize } from '../shared/text.js';
 import { buildPlacementGraph } from './placement-graph.js';
+import { cachePlacements } from './placement-cache.js';
 
 export { wrapCondition } from './placement-graph.js';
 export { segments, segmentCrossesBox, labelConflicts } from './label-conflicts.js';
+
+const placeGraph = cachePlacements((graph) => new ELK().layout(graph));
 
 export class StatechartLayoutError extends Error {
   constructor(message, path = '') {
@@ -33,7 +36,7 @@ export async function placeStatechart(model, graph, scale = 1, plan = null) {
     scale,
     plan,
   );
-  const laid = await new ELK().layout(elkGraph);
+  const laid = await placeGraph(elkGraph);
   const positions = new Map(laid.children.map((n) => [n.id, n])),
     laidEdges = new Map(laid.edges.map((e) => [e.id, e]));
   const states = graph.nodes.map((n) => {

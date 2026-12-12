@@ -6,10 +6,55 @@ stages within one pass; individual features own their geometry and routing polic
 `layoutDiagram` accepts the normalized result of `createDiagramModel`, not authoring JSON.
 The public APIs, schema and layout output are unchanged by this organization.
 
+Each runtime or Worker keeps a least-recently-used cache of up to 16 completed
+Blockchart layouts. Lookup follows effective Grid minima, view validation and
+visibility projection. The key includes the normalized view with `rootGroupId`,
+array order, styles, labels, Port definitions and branch constraints. An identical
+view can skip both Auto passes on a return visit, Undo or Redo.
+
+For ordinary rectangular Blocks the cache separates minimum widths from the
+rest of the view. A width at or below the natural width measured by
+`moduleGeometry` has the same effect as omitting it. With all other inputs
+fixed, the body and local Port positions stay identical and receiver slots
+can only increase the minimum. This permits skipping both passes even when
+the requested width changes. Heights, Concat and other shapes stay exact.
+
+A change above the natural width still runs the first pass to measure routes
+and select Auto labels. If a second pass is needed, `signalModel` first applies
+the current receiver reservations. Reuse requires the same ordered receiver
+IDs, every compiled module width and all other view inputs. These determine
+the same slots and Port positions. Equal final bounds alone cannot establish
+this. In particular, Container exits and approach spacing can lengthen a branch
+past its Auto threshold. The first pass keeps these repairs and measures the
+complete finalized sections, with strict `length > longThreshold` selection.
+On a miss the entire compiled pass runs as usual. Equivalent results
+share a private snapshot and each entry counts its full size against the budget.
+Only successful final results enter the cache. Each caller owns its copy, including
+geometry, warnings and label instances. Rendering and editor metadata stay outside
+the cache. There is no persistence or sharing across Workers.
+
+The combined serialized key and layout budget is 524,288 UTF-16 code units per
+entry and 2,097,152 across entries. These are admission limits, not measurements
+of JavaScript heap usage. A full diagram and a scoped view use separate
+entries when their projections differ. For example, eight width settings
+in two views can fill all 16 entries if their combined size fits. Larger
+layouts may trigger earlier eviction. Oversized results bypass the cache
+without evicting other views. Cache misses still benefit from both placement
+caches below.
+
 The initial `@root` placement uses the complete serialized ELK input as its key,
 including the ordered hierarchy, ports, edges and layout options. Each runtime
-or worker keeps its eight most recently used placements. Entries whose combined
-input and output exceed 262,144 UTF-16 code units bypass storage. A hit restores
+or Worker keeps up to 20 placements in least-recently-used order. Combined
+serialized inputs and outputs are limited to 262,144 UTF-16 code units per
+entry and 2,097,152 in total. Oversized entries bypass storage. The total
+budget matches the former maximum of eight full-size entries. Concurrent
+misses for one graph count only once.
+
+One edit can require two placements when Auto selects receiver labels.
+The completed-layout cache is checked first. A repeated view that still
+has a completed layout needs no placement lookup. After that layout is
+evicted, its placements may still be reusable. Entirely new ELK inputs
+still require placement. A hit restores
 a private ELK result, including port coordinates and edge sections. The current
 model still supplies labels and styles, and Grid, port refinement and routing
 run for the current view. Failed ELK calls can be retried.
@@ -30,7 +75,7 @@ options. Each runtime or worker retains up to 16 placements in least-recently-us
 order and skips keys longer than 65,536 UTF-16 code units. Each value contains
 the local child IDs and positions and the outer width and height. The caller
 applies the current origin and padding and reroutes against the current diagram
-on every layout. A new worker starts with an empty cache.
+on every full-layout cache miss. A new worker starts with an empty cache.
 
 ## Phase boundaries
 
@@ -67,8 +112,12 @@ receiver-label second pass repeats the same pipeline with a frozen selection.
   Port-specific obstacle/anchor-shift scoring remains with Port adjustment.
 - `port-trial.js` isolates the moving ports, their terminal or signal helpers
   and any moving wrapper. After geometry checks, it gives each incident branch
-  a writable edge record for ordinary routing. Every candidate is scored against
-  the complete scene. Accepted geometry is published to the existing nodes so
+  a writable edge record for ordinary routing. Within one Port search, repeated
+  trials can reuse successful orthogonal paths only with identical ordered
+  search inputs. Failed searches remain retryable. A candidate that cannot
+  improve the full-scene bend, anchor shift and length ordering is rejected
+  before obstacle and contact tests. Every winner must still pass both
+  full-scene checks. Accepted geometry is published to the existing nodes so
   active channel plans stay attached. A rejected or failed candidate is discarded.
   The terminal label fallback keeps its pre-search snapshot for comparison.
 - `routing-trial.js` owns optional candidate evaluation and commit. Callers clone,
@@ -100,6 +149,9 @@ retry hints, point cleanup and route publication. Its internal call contract is
   not activate channel routing. Strategy defaults preserve existing `routingInfo`.
 - `avoidForeignOverlaps`: bounded optional-trial hint for actual foreign
   collinear conflicts, unchanged from the scoped peripheral alignment rules.
+- `ordinaryRoutes`: private Map for one pair of peripheral trials at the
+  same placement. Both trials must have identical model, geometry, edge
+  order and reason. Discard the Map on failure or before changing position.
 
 `routing-strategies.js` contains independent ordinary and Container-entry adapters,
 plus a shared Grid/Auto channel adapter. Each selects eligible edges and searches
@@ -111,6 +163,13 @@ restricted offers. There is no completed-edge reservation list or per-edge
 reconciliation pass.
 Ordinary routing still reports required-search failures. Container entry keeps its
 bounded complete-attachment comparison; it does not inherit channel rules.
+Entry requires strictly fewer bends than the existing complete attachment.
+Before searching a gate, the router checks the two possible orders of the
+required horizontal and vertical directions together with the fixed stubs and
+label attachments. Removing optional steps from a direction sequence cannot
+increase its bend count. If neither order could improve the baseline, the
+gate needs no search. Where sub-epsilon grid steps might hide a required
+direction, the full search remains available.
 
 `routing-policy.js` owns this fixed sequence, not a configurable priority list:
 
@@ -278,6 +337,21 @@ Grid-controlled subtrees; shared registration does not broaden planner eligibili
    unrelated safe batches may commit. No per-edge half-commit remains.
 5. Publish only accepted sections and routing diagnostics onto the original edge
    objects. Module/Group/Port geometry and private plan identities stay intact.
+
+The first candidate that clears the route and separation checks starts a
+batch-local quality evaluation. `createBatchQuality` scans the frozen baseline
+once. A draft shares unchanged edges in their original array slots and clones
+every branch it may modify. Only pairs involving a replacement edge need fresh
+intersection tests. Each trial starts with the crossing and overlap keys whose
+contributors both survived and merges the new keys into the same sets. Several
+fan-out branches can contribute the same key. Length and bend totals still use
+connection order. Acceptance and ranking share that complete trial score.
+At 8,192 baseline contact records the evaluator falls back to full trial scans
+to bound extra storage. The overlap visitor always uses a full ordered scan.
+
+Parallel clearance and T-contact checks retain their own predicates. The batch
+can reuse segments of fixed edges and finished drafts through reconciliation.
+No cached geometry or score carries over to the next batch or across publication.
 
 `group-channels.js` collects sibling-Container offers and supplies direct access
 and quality checks; it no longer owns cloning, trial-order commits or rollback.
@@ -638,6 +712,14 @@ and avoidance segments. Each caller receives its own path points. The cache
 expires after that position. Each trial still evaluates its own routing policies
 and scores the resulting connections.
 
+The overlap-aware retry also reuses private copies of ordinary branch routes
+before entry, feedback or channel repair. This requires empty avoidance lists
+on both passes. The retry checks foreign overlaps in connection order against
+the latest sections, so a change to an earlier branch can still force a later
+branch to reroute. Segment lists belong to a single retry and are keyed by
+section-array identity. A failed first trial discards partial branch snapshots.
+Both alternatives retain whole-scene scoring and the existing rollback rules.
+
 There is no shared eight-trial layout budget. Each eligible group has at most
 four route evaluations, so earlier interfaces cannot exhaust a later interface's
 opportunity to follow its peers. A geometry collision, protected scope, lack of
@@ -776,6 +858,11 @@ in `tests/lib/receiver-rails.test.js`.
 ## Stroke-aware approach spacing
 
 Spacing repair checks for parallel approach issues before building scene geometry.
+The scan precomputes each segment's orientation and transverse coordinate,
+then rejects perpendicular pairs and those already at the required clearance.
+Surviving pairs retain the original traversal order and endpoint exemptions.
+Receiver-rail trials flatten foreign segments once per receiver and rebuild
+them after each receiver to observe earlier route changes.
 While it tests alternative rails for one branch, `approach-quality.js` reuses
 the results for identical directed segments against that iteration's fixed peers.
 Clearance-expanded peer bounds skip distant segments. Exact checks and the
@@ -920,18 +1007,33 @@ Tests: `tests/lib/net-junctions.test.js`.
 
 ## Orthogonal search reuse
 
-Within each orthogonal route search, physical grid-point validity and undirected
-link visibility/parallel-stroke penalties are cached independently of the arrival
-heading. Headings still retain separate shortest-path states and turn costs;
-neighbor order, heap tie handling and endpoint scoring are unchanged. A fresh
-search uses fresh caches, so changed Ports, obstacles, bounds or neighboring wires
-cannot reuse stale geometry. This also benefits candidate routing during peripheral
-alignment; it does not remove candidates or change placement/routing policy.
+Within one Blockchart `routeFixed` pass, node positions are fixed. The pass
+shares inflated node rectangles for up to four exact clearance values. Each
+branch filters its own exempt owners and adds its own label obstacles. A new
+pass starts fresh. Different endpoint or avoidance coordinates can change the
+grid even when the rectangles match, so they still require separate searches.
 
-The search stores costs and predecessor states in typed arrays indexed by grid
-point and heading. Each row and column filters the relevant obstacles and
-parallel segments in input order. Equal-cost detours keep the existing binary
-heap tie order. Route scoring prepares segment lists and stroke bounds once per
+The shared orthogonal router builds horizontal and vertical link costs once
+per search. Binary searches locate the grid intervals intersecting each
+obstacle's open interior. Four corner updates per rectangle and a prefix sum
+mark blocked links, including crossings with both endpoints on the perimeter.
+Endpoint obstruction is checked separately. Parallel segments add penalties
+only on overlapping links less than 12 units away, in input order.
+
+Headings retain separate shortest-path states and turn costs. All costs are
+nonnegative, so a neighbor already reached at or below the current cost cannot
+improve. At a given grid point Dijkstra settles arrivals in nondecreasing cost.
+A turn into a previously tried departure cannot improve the same successor
+state. A straight continuation may save a bend, and a previously forbidden
+reversal may now be legal. A four-bit mask per point keeps these options open.
+Neighbor order, binary heap ties and endpoint scoring stay unchanged.
+The runtime may retain one numeric workspace for up to 16,384 grid points
+(at most 1,261,568 bytes of typed array storage). Each search resets active
+link costs, distances and masks and writes predecessors before following them. Larger
+searches use temporary storage. No geometry or route result is reused across
+searches by this workspace.
+
+Route scoring prepares segment lists and stroke bounds once per
 evaluation and skips pairs with disjoint bounds. Approach-spacing trials share
 the fixed peers' segments while evaluating one wire. A newly accepted edit is
 visible to the next wire's evaluation.

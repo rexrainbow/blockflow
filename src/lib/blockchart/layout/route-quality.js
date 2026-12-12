@@ -71,59 +71,111 @@ const boxOf = (segments) => {
 };
 const mayTouch = (a, b, pad) =>
   a.x0 <= b.x1 + pad && b.x0 <= a.x1 + pad && a.y0 <= b.y1 + pad && b.y0 <= a.y1 + pad;
+
+function preparePath(edge, index) {
+  const segments = parts(edge.sections);
+  return {
+    index,
+    net: edge.netId ?? edge.id,
+    segments,
+    box: boxOf(segments),
+    ...routeMetrics(edge.sections.flatMap((s) => s.points)),
+  };
+}
+
+// Many coincident fan-out segments can contribute to just one Net key.
+// Bound the extra record storage and fall back to full scans on overflow.
+const maxEvents = 8192;
+function record(contacts, a, b, type, key) {
+  contacts[type].add(key);
+  if (contacts.events && contacts.events.length < maxEvents) contacts.events.push({ a, b, type, key });
+}
+
+function comparePaths(a, b, contacts, onOverlap) {
+  if (a.net === b.net || !mayTouch(a.box, b.box, eps)) return;
+  const ids = [a.net, b.net].sort();
+  for (const [p, q] of a.segments)
+    for (const [r, s] of b.segments) {
+      const h = Math.abs(p.y - q.y) < eps,
+        k = Math.abs(r.y - s.y) < eps;
+      if (h === k) {
+        const axis = h ? 'x' : 'y',
+          fixed = h ? 'y' : 'x';
+        if (
+          Math.abs(p[fixed] - r[fixed]) < eps &&
+          Math.min(Math.max(p[axis], q[axis]), Math.max(r[axis], s[axis])) -
+            Math.max(Math.min(p[axis], q[axis]), Math.min(r[axis], s[axis])) >
+            eps
+        ) {
+          const pair = JSON.stringify(ids);
+          record(contacts, a, b, 'overlaps', pair);
+          onOverlap?.(pair, p, q, r, s);
+        }
+      } else {
+        const u = h ? [p, q] : [r, s],
+          v = h ? [r, s] : [p, q];
+        if (
+          v[0].x > Math.min(u[0].x, u[1].x) + eps &&
+          v[0].x < Math.max(u[0].x, u[1].x) - eps &&
+          u[0].y > Math.min(v[0].y, v[1].y) + eps &&
+          u[0].y < Math.max(v[0].y, v[1].y) - eps
+        ) {
+          const key = JSON.stringify([...ids, Math.round(v[0].x * 1e6), Math.round(u[0].y * 1e6)]);
+          record(contacts, a, b, 'crossings', key);
+        }
+      }
+    }
+}
+
+function totals(paths, contacts) {
+  // Preserve floating-point summation order even for partial trials.
+  let length = 0,
+    bends = 0;
+  for (const path of paths) {
+    length += path.length;
+    bends += path.bends;
+  }
+  return { length, bends, crossings: contacts.crossings.size, overlaps: contacts.overlaps.size };
+}
+
+function fullQuality(paths, onOverlap, events) {
+  const contacts = { crossings: new Set(), overlaps: new Set(), events };
+  for (let i = 0; i < paths.length; i++)
+    for (let j = i + 1; j < paths.length; j++) comparePaths(paths[i], paths[j], contacts, onOverlap);
+  return totals(paths, contacts);
+}
+
 // Count unique crossings and Net pairs. The optional visitor sees each
 // overlapping segment pair in route order, before any span aggregation.
 export function netRouteQuality(result, onOverlap) {
-  let length = 0,
-    bends = 0;
-  const crossings = new Set(),
-    overlaps = new Set();
-  for (const e of result.connections) {
-    const m = routeMetrics(e.sections.flatMap((s) => s.points));
-    length += m.length;
-    bends += m.bends;
-  }
-  const edges = result.connections,
-    segments = edges.map((e) => parts(e.sections)),
-    boxes = segments.map(boxOf);
-  for (let i = 0; i < edges.length; i++)
-    for (let j = i + 1; j < edges.length; j++) {
-      const a = edges[i],
-        b = edges[j],
-        ids = [a.netId ?? a.id, b.netId ?? b.id].sort();
-      if (ids[0] === ids[1]) continue;
-      if (!mayTouch(boxes[i], boxes[j], eps)) continue;
-      for (const [p, q] of segments[i])
-        for (const [r, s] of segments[j]) {
-          const h = Math.abs(p.y - q.y) < eps,
-            k = Math.abs(r.y - s.y) < eps;
-          if (h === k) {
-            const axis = h ? 'x' : 'y',
-              fixed = h ? 'y' : 'x';
-            if (
-              Math.abs(p[fixed] - r[fixed]) < eps &&
-              Math.min(Math.max(p[axis], q[axis]), Math.max(r[axis], s[axis])) -
-                Math.max(Math.min(p[axis], q[axis]), Math.min(r[axis], s[axis])) >
-                eps
-            ) {
-              const pair = JSON.stringify(ids);
-              overlaps.add(pair);
-              onOverlap?.(pair, p, q, r, s);
-            }
-          } else {
-            const u = h ? [p, q] : [r, s],
-              v = h ? [r, s] : [p, q];
-            if (
-              v[0].x > Math.min(u[0].x, u[1].x) + eps &&
-              v[0].x < Math.max(u[0].x, u[1].x) - eps &&
-              u[0].y > Math.min(v[0].y, v[1].y) + eps &&
-              u[0].y < Math.max(v[0].y, v[1].y) - eps
-            )
-              crossings.add(JSON.stringify([...ids, Math.round(v[0].x * 1e6), Math.round(u[0].y * 1e6)]));
-          }
-        }
+  return fullQuality(result.connections.map(preparePath), onOverlap);
+}
+
+/** For connectionTrial drafts only. Shared edges are immutable until the
+ * batch commits. Keep all contributors to a key, including fan-out siblings
+ * that cross at the same point, so replacing one cannot erase another. */
+export function createBatchQuality(baseline) {
+  const fixed = baseline.connections.map(preparePath),
+    events = [];
+  const original = fullQuality(fixed, undefined, events);
+  if (events.length === maxEvents) return (trial) => (trial === baseline ? original : netRouteQuality(trial));
+  return (trial) => {
+    if (trial === baseline) return original;
+    const changed = [];
+    const paths = trial.connections.map((edge, i) => {
+      if (edge === baseline.connections[i]) return fixed[i];
+      changed.push(i);
+      return preparePath(edge, i);
+    });
+    const contacts = { crossings: new Set(), overlaps: new Set() };
+    for (const { a, b, type, key } of events)
+      if (paths[a.index] === a && paths[b.index] === b) contacts[type].add(key);
+    for (const i of changed) {
+      for (let j = 0; j < i; j++) if (paths[j] === fixed[j]) comparePaths(paths[j], paths[i], contacts);
+      for (let j = i + 1; j < paths.length; j++) comparePaths(paths[i], paths[j], contacts);
     }
-  return { length, bends, crossings: crossings.size, overlaps: overlaps.size };
+    return totals(paths, contacts);
+  };
 }
 
 // Conservative segment-pair contacts, including T contacts but excluding a shared segment endpoint.

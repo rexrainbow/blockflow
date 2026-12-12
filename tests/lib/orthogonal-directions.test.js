@@ -260,6 +260,30 @@ test('a clear-facing Terminal connection still detours around a foreign Terminal
   for (let i = 1; i < path.length; i++) assert.ok(!crosses(path[i - 1], path[i], annotation.labelBounds));
 });
 
+test('a later arrival can continue straight without paying the earlier turn penalty', () => {
+  const start = { x: 0, y: 0 },
+    end = { x: 10, y: 10 };
+  const box = { x: 6, y: -9, width: 4, height: 4 };
+  const route = routeOrthogonal(start, end, [box], undefined, 15, [], { endDirection: { x: 1 } });
+  assert.deepEqual(route, [start, { x: 0, y: 10 }, { x: 6, y: 10 }, end]);
+  assert.equal(metrics([...route, { x: 20, y: 10 }]).bends, 1);
+});
+
+test('a departure forbidden to the first arrival stays available and preserves heap ties', () => {
+  const start = { x: 0, y: 0 },
+    end = { x: -10, y: 0 };
+  const right = { x: 1, y: 0 };
+  const path = () =>
+    routeOrthogonal(start, end, [], undefined, 15, [], {
+      startDirection: right,
+      endDirection: right,
+    });
+  const expected = [start, { x: 0, y: 15 }, { x: -10, y: 15 }, end];
+  assert.deepEqual(path(), expected);
+  assert.deepEqual(routeOrthogonal(start, end, [], undefined, 15), [start, end]);
+  assert.deepEqual(path(), expected);
+});
+
 test('routing search caches remain local when obstacles move between calls', () => {
   const start = { x: 0, y: 0 },
     end = { x: 100, y: 0 };
@@ -272,6 +296,60 @@ test('routing search caches remain local when obstacles move between calls', () 
   assert.equal(metrics(clear).length, 100);
   obstacle.y = -10;
   assert.deepEqual(routeOrthogonal(start, end, [obstacle], undefined, 20), blocked);
+});
+
+test('overlapping and clipped barriers block a link even without an interior grid point', () => {
+  for (const swap of [false, true]) {
+    const point = (x, y) => (swap ? { x: y, y: x } : { x, y });
+    const wall = swap ? { x: -5, y: 4, width: 20, height: 2 } : { x: 4, y: -5, width: 2, height: 20 };
+    const bounds = { x: 0, y: 0, width: 10, height: 10 };
+    const route = (obstacles) => routeOrthogonal(point(0, 5), point(10, 5), obstacles, bounds, 5);
+    assert.throws(() => route([wall, wall]), /No clear orthogonal route/);
+    assert.deepEqual(route([]), [point(0, 5), point(10, 5)]);
+    const edge = swap ? { ...wall, x: 5 } : { ...wall, y: 5 };
+    assert.deepEqual(route([edge]), [point(0, 5), point(4, 5), point(6, 5), point(10, 5)]);
+    assert.throws(() => route([{ x: -1, y: -1, width: 12, height: 12 }]), /Endpoint access/);
+  }
+});
+
+test('sub-epsilon vertical gaps retain the original point and link tolerances', () => {
+  const start = { x: 0, y: 0 };
+  const strip = { x: -1, y: -0.8e-6, width: 2, height: 2e-6 };
+  const path = (y) => routeOrthogonal(start, { x: 0, y }, [strip], { x: 0, y: 0, width: 0, height: y }, 10);
+  assert.deepEqual(path(0.5e-6), [start, { x: 0, y: 0.5e-6 }]);
+  assert.throws(() => path(1.1e-6), /No clear orthogonal route/);
+});
+
+test('parallel costs accumulate on partial links in either direction with a strict distance cutoff', () => {
+  for (const swap of [false, true]) {
+    const p = (x, y) => (swap ? { x: y, y: x } : { x, y });
+    const path = (avoid) => routeOrthogonal(p(0, 0), p(100, 0), [], undefined, 20, avoid);
+    const segment = [p(20, 0), p(24, 0)];
+    assert.equal(metrics(path([segment])).length, 100);
+    assert.ok(metrics(path([segment, [...segment].reverse()])).length > 100);
+    for (const side of [-1, 1]) {
+      const rail = (y) => [p(110, side * y), p(-10, side * y)];
+      assert.equal(metrics(path([rail(12)])).length, 100);
+      assert.ok(metrics(path([rail(11.99)])).length > 100);
+    }
+  }
+});
+
+test('a tall obstacle grid and mixed heading strides leave later routes independent', () => {
+  const start = { x: 0, y: 0 },
+    end = { x: 10, y: 0 },
+    wall = { x: 4, y: -2, width: 2, height: 4 };
+  const directed = () => routeOrthogonal(start, end, [wall], undefined, 5, [], { startDirection: { x: 1 } });
+  const expected = directed();
+  const tall = Array.from({ length: 2000 }, (_, i) => ({ x: 4, y: i + 1, width: 2, height: 4000 }));
+  assert.deepEqual(routeOrthogonal(start, end, tall, undefined, 5), [
+    start,
+    { x: 4, y: 0 },
+    { x: 6, y: 0 },
+    end,
+  ]);
+  assert.deepEqual(routeOrthogonal(start, end, [], undefined, 5), [start, end]);
+  assert.deepEqual(directed(), expected);
 });
 
 test('parallel route penalties are recomputed for each search and do not mutate input', () => {

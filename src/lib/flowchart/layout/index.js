@@ -23,15 +23,15 @@ export async function layoutFlowchart(input) {
   return layoutGraph(model);
 }
 /** Internal Flowchart geometry seam; the model is already validated. */
-export async function layoutGraph(model, geometry = { measureNode, nodeText }) {
+export async function layoutGraph(model, geometry = { measureNode, nodeText }, route = routeGraph) {
   try {
-    return await place(model, geometry);
+    return finishLayout(model, await route(model, geometry));
   } catch (error) {
     if (error instanceof FlowchartLayoutError) throw error;
     throw new FlowchartLayoutError(error.message, { cause: error });
   }
 }
-async function place(model, geometry) {
+export async function routeGraph(model, geometry) {
   const { nodes, groups, sides, ancestors, common, vertical, forward, loopSide } = await placeFlowNodes(
     model,
     geometry,
@@ -130,6 +130,11 @@ async function place(model, geometry) {
       }
     },
   });
+  return { nodes, groups, edges, warnings, labelBoxes };
+}
+
+// Apply the viewport shift only after node text has been measured in routing coordinates.
+function finishLayout(model, { nodes, groups, edges, warnings, labelBoxes }) {
   const all = [
     ...nodes,
     ...groups,

@@ -12,9 +12,22 @@ export function segmentCrossesBox(a, b, r, margin = 0) {
 }
 const overlaps = (a, b) =>
   a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
-export function labelConflicts(layout) {
+export const transitionPaths = (layout) => layout.transitions.map((edge) => [edge, segments(edge)]);
+
+// A label must cover exactly one segment of its own path and none of any other path.
+export function labelPathClear(path, box, own, edge) {
+  const margin = own ? 0 : 3 + edge.style.strokeWidth / 2;
+  let hit = false;
+  for (const [a, b] of path) {
+    if (!segmentCrossesBox(a, b, box, margin)) continue;
+    if (!own || hit) return false;
+    hit = true;
+  }
+  return hit === own;
+}
+
+export function labelConflicts(layout, paths = transitionPaths(layout)) {
   const issues = [];
-  const paths = layout.transitions.map((edge) => [edge, segments(edge)]);
   for (const [edge, path] of paths) {
     if (
       !path.length ||
@@ -32,10 +45,7 @@ export function labelConflicts(layout) {
   for (const edge of layout.transitions.filter((e) => e.labelBounds)) {
     const box = edge.labelBounds;
     for (const [other, path] of paths) {
-      const hits = path.filter(([a, b]) =>
-        segmentCrossesBox(a, b, box, other.id === edge.id ? 0 : 3 + other.style.strokeWidth / 2),
-      );
-      if (other.id === edge.id ? hits.length !== 1 : hits.length > 0)
+      if (!labelPathClear(path, box, other.id === edge.id, other))
         issues.push({ labelId: edge.id, edgeId: other.id });
     }
     for (const state of layout.states)

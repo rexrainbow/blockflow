@@ -1499,7 +1499,7 @@ function Fe(e, t, n = {}) {
 	};
 }
 // src/cli/blockchart-edit.js
-var Ie = "blockchart-cli-b2b0904cffcd6acf9a4d", Le = "Usage:\n  node blockchart-edit.mjs inspect diagram.json --module ID\n  node blockchart-edit.mjs inspect diagram.json --group ID [--recursive]\n  node blockchart-edit.mjs apply diagram.json --ops changes.json [--diff-format pointer|semantic] [--write]\n  node blockchart-edit.mjs --help | --version\napply prints a JSON diff. Only --write replaces the diagram. Use --ops - to read operations from stdin.";
+var Ie = "blockchart-cli-d7b6f7f30c34aa4fe362", Le = "Usage:\n  node blockchart-edit.mjs inspect diagram.json --module ID\n  node blockchart-edit.mjs inspect diagram.json --group ID [--recursive]\n  node blockchart-edit.mjs apply diagram.json --ops changes.json [--diff-format pointer|semantic] [--write]\n  node blockchart-edit.mjs --help | --version\napply prints a JSON diff. Only --write replaces the diagram. Use --ops - to read operations from stdin.";
 async function Re(e) {
 	if (e.length === 1 && [
 		"--help",

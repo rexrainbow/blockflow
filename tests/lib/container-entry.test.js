@@ -100,6 +100,42 @@ test('straight attachments are left unchanged', () => {
   assert.equal(containerEntryRoute(input), null);
 });
 
+test('skip an entry search only when neither orthogonal order can remove a bend', () => {
+  const input = fixture();
+  input.baseline = [input.source, { x: 0, y: 50 }, { x: 85, y: 50 }, input.target];
+  input.prefix = [{ x: -20, y: 0 }];
+  input.suffix = [{ x: 85, y: 120 }];
+  let calls = 0;
+  input.search = () => {
+    calls++;
+    throw new Error('blocked');
+  };
+  assert.equal(containerEntryRoute(input), null);
+  assert.equal(calls, 0);
+  input.baseline = fixture().baseline;
+  assert.equal(containerEntryRoute(input), null);
+  assert.equal(calls, 1, 'a potentially better route is tried and failure retains the baseline');
+});
+
+test('a tiny displacement split into ignored grid links keeps the full entry search', () => {
+  const input = fixture();
+  input.start.x = input.source.x = 129 - 2e-6;
+  input.baseline = [input.source, { x: input.start.x, y: 50 }, { x: 85, y: 50 }, input.target];
+  let calls = 0;
+  input.search = (start, gate) => {
+    calls++;
+    return [
+      start,
+      { x: start.x, y: gate.y },
+      { x: start.x + 0.7e-6, y: gate.y },
+      { x: start.x + 1.4e-6, y: gate.y },
+      gate,
+    ];
+  };
+  assert.ok(containerEntryRoute(input));
+  assert.equal(calls, 1);
+});
+
 test('the detour budget includes both reserved labels and their hardware attachments', () => {
   const input = fixture();
   input.containers[0].width = 130;

@@ -1,13 +1,10 @@
 import { collectCorridors, corridorAssignments } from './channel-corridors.js';
-import { netRouteQuality } from './route-quality.js';
+import { createBatchQuality } from './route-quality.js';
 import { EPS, sectionSegments } from './routing-geometry.js';
 import { parallelOverlap } from './grid-channels.js';
 
 const net = (e) => e.netId ?? e.id;
-const score = (result) => {
-  const q = netRouteQuality(result);
-  return [q.overlaps, q.crossings, q.bends, q.length];
-};
+const score = (q) => [q.overlaps, q.crossings, q.bends, q.length];
 const better = (a, b) =>
   !b || a.some((v, i) => v < b[i] - EPS && a.slice(0, i).every((w, j) => Math.abs(w - b[j]) < EPS));
 /** Route-only draft. Geometry and private plans keep their original identities. */
@@ -32,18 +29,16 @@ function validRoutes(trial, baseline, ids) {
     });
 }
 
-function collisions(connections, changed) {
+function collisions(connections, changed, segments) {
   const pairs = [];
+  const paths = connections.map(segments);
   for (let i = 0; i < connections.length; i++)
-    for (const b of connections.slice(i + 1)) {
-      const a = connections[i];
+    for (let j = i + 1; j < connections.length; j++) {
+      const a = connections[i],
+        b = connections[j];
       if (net(a) === net(b) || (!changed.has(a.id) && !changed.has(b.id))) continue;
       const gap = Math.max(3, ((a.style?.strokeWidth ?? 1) + (b.style?.strokeWidth ?? 1)) / 2 + 2);
-      if (
-        sectionSegments(a.sections).some(([p, q]) =>
-          sectionSegments(b.sections).some(([r, s]) => parallelOverlap(p, q, r, s, gap)),
-        )
-      )
+      if (paths[i].some(([p, q]) => paths[j].some(([r, s]) => parallelOverlap(p, q, r, s, gap))))
         pairs.push([a.id, b.id]);
     }
   return pairs;
@@ -56,6 +51,14 @@ export function routeChannelProposals(result, model, proposals) {
     candidates = [],
     attempts = [];
   const byBranch = new Map();
+  // Only inspect fixed routes or completed drafts. Patches are still mutable
+  // during access routing, and publication ends the lifetime of both caches.
+  const prepared = new WeakMap();
+  const segments = (edge) => {
+    if (!prepared.has(edge)) prepared.set(edge, sectionSegments(edge.sections));
+    return prepared.get(edge);
+  };
+  let quality;
   for (const c of corridors)
     for (const d of c.demands) {
       if (!byBranch.has(d.id)) byBranch.set(d.id, []);
@@ -96,7 +99,7 @@ export function routeChannelProposals(result, model, proposals) {
           const avoid = result.connections
             .filter((e) => !ids.has(e.id) && net(e) !== demand.net)
             .flatMap((e) =>
-              sectionSegments(e.sections).map(([a, b]) => [
+              segments(e).map(([a, b]) => [
                 a,
                 b,
                 Math.max(3, (demand.width + (e.style?.strokeWidth ?? 1)) / 2 + 2),
@@ -137,16 +140,18 @@ export function routeChannelProposals(result, model, proposals) {
           attempts.push({ corridor: corridor.id, reason: 'invalid-route' });
           continue;
         }
-        const conflicts = collisions(trial.connections, ids);
+        const conflicts = collisions(trial.connections, ids, segments);
         if (conflicts.length) {
           attempts.push({ corridor: corridor.id, reason: 'parallel', conflicts });
           continue;
         }
-        if ([...used].some((p) => p.accept && !p.accept(trial, result, ids))) {
+        quality ??= createBatchQuality(result);
+        const candidate = quality(trial);
+        if ([...used].some((p) => p.accept && !p.accept(trial, result, ids, candidate, quality(result)))) {
           attempts.push({ corridor: corridor.id, reason: 'policy' });
           continue;
         }
-        const q = score(trial);
+        const q = score(candidate);
         if (better(q, bestScore)) {
           best = trial;
           bestScore = q;
@@ -164,7 +169,7 @@ export function routeChannelProposals(result, model, proposals) {
   }
   while (active.size) {
     const changed = new Set([...active].flatMap((c) => [...c.ids]));
-    const conflicts = collisions(combined(), changed);
+    const conflicts = collisions(combined(), changed, segments);
     if (!conflicts.length) break;
     const rejected = new Set(conflicts.flat());
     let removed = false;

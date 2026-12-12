@@ -1685,3 +1685,62 @@ test('presentations open in the Story editor: no Story mode here, Export hands t
   expect(await page.evaluate(() => JSON.stringify(window.__studio.store.document))).toBe(JSON.stringify(doc));
   expect(errors).toEqual([]);
 });
+
+test('where two Nets cross, a click on one wire next to the crossing selects that wire', async ({ page }) => {
+  // Find a crossing of two different Nets' perpendicular segments in a routed example.
+  let spot = null;
+  for (const name of [
+    'auto-routing-channels',
+    'cyclic-feedback',
+    'grouped-feedback',
+    'feedback-priority',
+    'direct-feedback',
+  ]) {
+    await page.evaluate((doc) => window.__studio.replaceKeepingUndo(doc, 'test'), await readExample(name));
+    await page.waitForTimeout(250);
+    await ready(page);
+    spot = await page.evaluate(() => {
+      const L = window.__studio.store.layout.layout;
+      const segs = L.connections.flatMap((c) =>
+        c.sections.flatMap((s) => s.points.slice(1).map((b, i) => ({ c, a: s.points[i], b }))),
+      );
+      const dist = (p, s) => {
+        const dx = s.b.x - s.a.x,
+          dy = s.b.y - s.a.y,
+          len = dx * dx + dy * dy;
+        const t = len ? Math.max(0, Math.min(1, ((p.x - s.a.x) * dx + (p.y - s.a.y) * dy) / len)) : 0;
+        return Math.hypot(p.x - (s.a.x + t * dx), p.y - (s.a.y + t * dy));
+      };
+      for (const h of segs.filter((s) => s.a.y === s.b.y))
+        for (const v of segs.filter((s) => s.a.x === s.b.x && s.c.connectionIndex !== h.c.connectionIndex)) {
+          const x = v.a.x,
+            y = h.a.y;
+          const inH = x > Math.min(h.a.x, h.b.x) + 4 && x < Math.max(h.a.x, h.b.x) - 4;
+          const inV = y > Math.min(v.a.y, v.b.y) + 4 && y < Math.max(v.a.y, v.b.y) - 4;
+          if (!inH || !inV) continue;
+          // 1.2 units along the horizontal wire: on it, inside the vertical wire's hit stroke.
+          const p = { x: x + 1.2, y };
+          const others = segs.filter(
+            (s) => s.c.connectionIndex !== h.c.connectionIndex && s.c.connectionIndex !== v.c.connectionIndex,
+          );
+          if (others.some((s) => dist(p, s) < 6)) continue;
+          return { p, net: h.c.connectionIndex, other: v.c.connectionIndex };
+        }
+      return null;
+    });
+    if (spot) break;
+  }
+  expect(spot).not.toBeNull();
+  const at = await page.evaluate((p) => {
+    const c = window.__studio.canvas;
+    const r = c.el.getBoundingClientRect();
+    c.camera.z = 3;
+    c.camera.x = r.width / 2 - (p.x + c.margin) * 3;
+    c.camera.y = r.height / 2 - (p.y + c.margin) * 3;
+    c.applyCamera();
+    window.__studio.select(null);
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }, spot.p);
+  await page.mouse.click(at.x, at.y);
+  await expect.poll(() => page.evaluate(() => window.__studio.store.selection?.index)).toBe(spot.net);
+});

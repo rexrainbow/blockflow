@@ -1,8 +1,9 @@
 import { scopeModel } from './scope.js';
 import { visibleModel } from './visibility.js';
-import { receiverLabels } from './signals.js';
+import { receiverLabels, signalModel } from './signals.js';
 import { layoutPass } from './pipeline.js';
 import { withGridBlockMinimums } from './grid-minimums.js';
+import { cacheLayouts } from './layout-cache.js';
 
 export class DiagramLayoutError extends Error {
   constructor(message, options) {
@@ -11,14 +12,20 @@ export class DiagramLayoutError extends Error {
   }
 }
 
-/** Scope and project once; Auto receiver labels may request exactly one additional pass. */
+const layoutView = cacheLayouts(async (model, reuse) => {
+  const selected = receiverLabels(model);
+  const first = await layoutPass(signalModel(model, selected));
+  const final = receiverLabels(model, first);
+  if (![...final].some((id) => !selected.has(id))) return first;
+  const compiled = signalModel(model, final);
+  return reuse?.(final, compiled) ?? layoutPass(compiled);
+});
+
+/** Scope and project before lookup so invalid view requests always fail. */
 export async function layoutDiagram(model, options = {}) {
   try {
-    model = visibleModel(scopeModel(withGridBlockMinimums(model), options.rootGroupId));
-    const selected = receiverLabels(model);
-    const first = await layoutPass(model, selected);
-    const final = receiverLabels(model, first);
-    return await ([...final].some((id) => !selected.has(id)) ? layoutPass(model, final) : first);
+    const view = visibleModel(scopeModel(withGridBlockMinimums(model), options.rootGroupId));
+    return await layoutView(view);
   } catch (cause) {
     if (cause instanceof DiagramLayoutError) throw cause;
     throw new DiagramLayoutError(`Layout failed: ${cause.message}`, { cause });

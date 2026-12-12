@@ -1,3 +1,4 @@
+import { createCandidateRouter } from './routing-trial.js';
 import { LAYOUT_DEFAULTS } from '../layout-defaults.js';
 import { translateNode, translatePort } from './translate.js';
 import { createPortTrial } from './port-trial.js';
@@ -22,14 +23,29 @@ const recordPoint = (result, record) =>
 const segments = (e) =>
   sectionSegments(e.sections).filter(([a, b]) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) > EPS);
 
-function quality(result, model, records) {
+function quality(result, model, records, current) {
   let hits = 0,
-    crossings = 0,
     bends = 0,
     length = 0,
     shift = 0;
-  const refs = new Map(model.connections.map((e) => [e.id, e]));
   const paths = result.connections.map((e) => ({ edge: e, parts: segments(e) }));
+  for (const { parts } of paths) {
+    let previous;
+    for (const [a, b] of parts) {
+      const dir = Math.abs(a.y - b.y) < EPS ? (b.x > a.x ? 'R' : 'L') : b.y > a.y ? 'D' : 'U';
+      if (previous && previous !== dir) bends++;
+      previous = dir;
+      length += Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    }
+  }
+  for (const record of records) {
+    const p = recordPoint(result, record);
+    shift += Math.abs(p[record.axis] - record.base);
+  }
+  // A candidate must improve this tuple even with zero hits and crossings.
+  if (current && !improvesRoute({ bends, length, shift }, current)) return null;
+  const refs = new Map(model.connections.map((e) => [e.id, e]));
+  const nodes = [...result.modules, ...result.groups];
   for (const { edge, parts } of paths) {
     const ref = refs.get(edge.id),
       exempt = new Set([
@@ -38,13 +54,8 @@ function quality(result, model, records) {
         ...ancestors(model, ref.source.moduleId),
         ...ancestors(model, ref.target.moduleId),
       ]);
-    let previous;
     for (const [a, b] of parts) {
-      const dir = Math.abs(a.y - b.y) < EPS ? (b.x > a.x ? 'R' : 'L') : b.y > a.y ? 'D' : 'U';
-      if (previous && previous !== dir) bends++;
-      previous = dir;
-      length += Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
-      for (const node of [...result.modules, ...result.groups]) {
+      for (const node of nodes) {
         if (!exempt.has(node.id) && crossesBox(a, b, node)) hits++;
         if (
           node.members &&
@@ -64,20 +75,16 @@ function quality(result, model, records) {
           hits++;
     }
   }
-  crossings = countStrokeContacts(result.connections);
-  for (const record of records) {
-    const p = recordPoint(result, record);
-    shift += Math.abs(p[record.axis] - record.base);
-  }
+  if (current && hits > current.hits) return null;
+  const crossings = countStrokeContacts(result.connections);
+  if (current && crossings > current.crossings) return null;
   return { hits, crossings, bends, length, shift };
 }
 // Equal-bend routes keep their original anchors before optimizing wire length.
-const better = (a, b) =>
-  a.hits <= b.hits &&
-  a.crossings <= b.crossings &&
-  (a.bends < b.bends ||
-    (a.bends === b.bends &&
-      (a.shift < b.shift - EPS || (Math.abs(a.shift - b.shift) < EPS && a.length < b.length - EPS))));
+const improvesRoute = (a, b) =>
+  a.bends < b.bends ||
+  (a.bends === b.bends &&
+    (a.shift < b.shift - EPS || (Math.abs(a.shift - b.shift) < EPS && a.length < b.length - EPS)));
 
 /** Bounded, deterministic post-placement search. Authoring geometry is never mutated. */
 export function adjustPorts(result, model) {
@@ -348,6 +355,9 @@ function search(result, model, includeTerminals) {
       group: group && group.axis === axis && !locked.has(group) ? group : null,
     };
   };
+  // The same Port position may recur on later passes. Reuse only a successful
+  // search with identical endpoints, headings, obstacles, scope and avoidance.
+  const router = createCandidateRouter();
   let score = quality(result, model, records),
     trials = 0;
   for (let pass = 0; pass < 4 && trials < 128; pass++) {
@@ -427,10 +437,15 @@ function search(result, model, includeTerminals) {
         );
         let next;
         if (
-          trial.commit(model, affected, (candidate) => {
-            next = quality(candidate, model, records);
-            return better(next, score);
-          })
+          trial.commit(
+            model,
+            affected,
+            (candidate) => {
+              next = quality(candidate, model, records, score);
+              return next !== null;
+            },
+            router,
+          )
         ) {
           score = next;
           changed = true;

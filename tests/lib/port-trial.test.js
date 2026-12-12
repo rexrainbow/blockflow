@@ -3,6 +3,8 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createDiagramModel, layoutDiagram } from '../../src/lib/blockchart/index.js';
 import { createPortTrial } from '../../src/lib/blockchart/layout/port-trial.js';
+import { createCandidateRouter } from '../../src/lib/blockchart/layout/routing-trial.js';
+import { routeOrthogonal } from '../../src/lib/shared/orthogonal.js';
 import { translateNode, translatePort } from '../../src/lib/blockchart/layout/translate.js';
 
 test('rejected and partially routed port trials leave the whole scene intact', async () => {
@@ -30,6 +32,30 @@ test('rejected and partially routed port trials leave the whole scene intact', a
     return trial;
   }
   const selected = new Set([first.id]);
+  let calls = 0;
+  const search = createCandidateRouter((...args) => {
+    calls++;
+    return routeOrthogonal(...args);
+  });
+  const retry = candidate();
+  assert.equal(
+    retry.commit(model, selected, () => false, search),
+    false,
+  );
+  const searches = calls;
+  assert.ok(searches > 0);
+  const copy = candidate();
+  assert.equal(
+    copy.commit(model, selected, () => false, search),
+    false,
+  );
+  assert.equal(calls, searches);
+  assert.deepEqual(copy.layout.connections, retry.layout.connections);
+  assert.notEqual(
+    copy.layout.connections[0].sections[0].points[1],
+    retry.layout.connections[0].sections[0].points[1],
+  );
+  assert.deepEqual(layout, before);
   const reject = candidate();
   assert.equal(
     reject.commit(model, selected, (scene) => {

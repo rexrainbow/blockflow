@@ -4,7 +4,7 @@ Run examples from the CLI root.
 
 # Blockchart editing
 
-Build: `blockchart-cli-b2b0904cffcd6acf9a4d`
+Build: `blockchart-cli-d7b6f7f30c34aa4fe362`
 
 See [Blockchart authoring](blockchart.md) for the diagram format and rendering.
 

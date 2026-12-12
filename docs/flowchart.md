@@ -118,6 +118,15 @@ loop side must be perpendicular to flow. Group loops reserve additional interior
 auto reserves both perpendicular sides so either candidate can stay inside the group.
 Group bounds and route positions may change when auto chooses a different side.
 
+Flowchart reuses ELK placement when the complete ordered ELK input matches,
+including nested groups, measured sizes, ports, edges, labels and layout options.
+Each runtime instance keeps up to eight recent placements, evicting the least
+recently used first. Entries exceeding 262,144 UTF-16 code units for the serialized
+input and result combined are skipped. Only nested positions and dimensions are
+retained with the key. The current document supplies all styles, notes and text.
+The [editor Worker](editor-runtime.md#flowchart-worker-protocol) can also reuse
+routes for edits that preserve geometry.
+
 Node/group style fields: `fillColor`, `borderColor`, positive `borderWidth`, `borderStyle`,
 non-negative `borderRadius`, `color`, positive `fontSize`, non-negative `padding`, and
 `opacity` in [0,1]. Edge style fields: `strokeColor`, positive `strokeWidth`, `lineStyle`,

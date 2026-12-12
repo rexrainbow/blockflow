@@ -11,6 +11,27 @@ import {
 
 const inflate = (r, n) => ({ x: r.x - n, y: r.y - n, width: r.width + 2 * n, height: r.height + 2 * n });
 
+// Earlier branches may have changed during this retry. Cache segments by
+// sections identity, not by edge, and retain the original traversal order.
+function overlapHints(connections, refs) {
+  const cache = new WeakMap();
+  const segments = (edge) => {
+    const sections = edge.sections;
+    if (!cache.has(sections)) cache.set(sections, sectionSegments(sections));
+    return cache.get(sections);
+  };
+  return (edge, ref) => {
+    const own = segments(edge),
+      hints = [];
+    for (const other of connections) {
+      if (other === edge || (refs.get(other.id).netId ?? other.id) === (ref.netId ?? ref.id)) continue;
+      for (const pair of segments(other))
+        if (own.some(([a, b]) => collinearOverlap(a, b, pair[0], pair[1]))) hints.push(pair);
+    }
+    return hints;
+  };
+}
+
 // Sparse rectilinear visibility graph. Only adjacent coordinates are connected;
 // heap search includes a bend penalty and never crosses an obstacle interior.
 
@@ -23,6 +44,7 @@ export function routeFixed(
     selected = null,
     reason = null,
     avoidForeignOverlaps = false,
+    ordinaryRoutes = null,
     channelPlans = null,
     channelAvoid = null,
     search,
@@ -50,6 +72,18 @@ export function routeFixed(
     reroute: (trial, options) => routeFixed(trial, model, { ...options, search }),
   });
   if (strategy.execute) return strategy.execute();
+  const hints = avoidForeignOverlaps && !strategy.avoid ? overlapHints(result.connections, refs) : null;
+  // Nodes stay fixed within this pass. Keep only the common clearance
+  // variants, and select exempt owners and label obstacles per branch.
+  const boxesByGap = new Map();
+  const nodeObstacles = (gap, exempt) => {
+    let boxes = boxesByGap.get(gap);
+    if (!boxes) {
+      boxes = nodes.map((n) => ({ ...inflate(n, gap), _owner: n.id }));
+      if (boxesByGap.size < 4) boxesByGap.set(gap, boxes);
+    }
+    return boxes.filter((box) => !exempt.has(box._owner));
+  };
   const end = (ref, peer, edge) => {
     if (ref.terminal !== undefined) {
       const t = terminals.get(ref.terminal);
@@ -79,6 +113,13 @@ export function routeFixed(
     if (onlyExcluded && ref.constraint !== false) continue;
     const plan = strategy.select(ref, edge);
     if (!plan) continue;
+    const conflicts = hints?.(edge, ref);
+    // The two trials share exactly one position. Reuse only a successful
+    // ordinary route with no avoidance rails on either pass.
+    if (strategyName === 'ordinary' && conflicts?.length === 0 && ordinaryRoutes?.has(edge.id)) {
+      Object.assign(edge, ordinaryRoutes.get(edge.id));
+      continue;
+    }
     const a = end(ref.source, ref.target, ref),
       b = end(ref.target, ref.source, ref),
       av = a.vector ?? sideVector(a.side),
@@ -112,12 +153,7 @@ export function routeFixed(
       ...(ref.target.moduleId ? ancestors(model, ref.target.moduleId) : []),
     ]);
     if (scope) exempt.add(scope.id);
-    const obstacles = nodes
-      .filter((n) => !exempt.has(n.id))
-      .map((n) => ({
-        ...inflate(n, obstacleClearance(ref)),
-        _owner: n.id,
-      }));
+    const obstacles = nodeObstacles(obstacleClearance(ref), exempt);
     for (const g of result.groups)
       if (exempt.has(g.id) && (g.collapsed || g.portMode === 'boundary') && !g.style.label.hidden)
         obstacles.push(inflate(g.labelBounds, Math.max(3, obstacleClearance(ref))));
@@ -128,7 +164,8 @@ export function routeFixed(
     const self = ref.source.moduleId === ref.target.moduleId ? owners.get(ref.source.moduleId) : undefined;
     const nearby = self ? inflate(self, 120) : undefined;
     let avoid =
-      ref.label !== undefined && !ref.style.label.hidden && nearby
+      conflicts ??
+      (ref.label !== undefined && !ref.style.label.hidden && nearby
         ? result.connections
             .filter((other) => other !== edge)
             .flatMap((other) =>
@@ -143,18 +180,9 @@ export function routeFixed(
                 Math.max(a.y, b.y) >= nearby.y &&
                 Math.min(a.y, b.y) <= nearby.y + nearby.height,
             )
-        : [];
+        : []);
     if (strategy.avoid) {
       avoid = strategy.avoid({ edge, ref, plan });
-    } else if (avoidForeignOverlaps) {
-      // Repair only actual collinear conflicts from the rejected ordinary trial.
-      // Adding every foreign rail to the visibility graph creates a quadratic
-      // coordinate grid on large charts, even for unrelated edges.
-      const ownSegments = sectionSegments(edge.sections);
-      avoid = result.connections
-        .filter((other) => other !== edge && (refs.get(other.id).netId ?? other.id) !== (ref.netId ?? ref.id))
-        .flatMap((other) => sectionSegments(other.sections))
-        .filter(([c, d]) => ownSegments.some(([a, b]) => collinearOverlap(a, b, c, d)));
     }
     const aligned =
       av.x === -bv.x &&
@@ -210,6 +238,11 @@ export function routeFixed(
         (selected ? 'port-adjustment' : ref.constraint === false ? 'non-constraining' : 'grid'),
       ...strategy.details?.(context, routed),
     };
+    if (ordinaryRoutes && strategyName === 'ordinary' && !avoidForeignOverlaps && !avoid.length)
+      ordinaryRoutes.set(
+        edge.id,
+        structuredClone({ sections: edge.sections, routingInfo: edge.routingInfo }),
+      );
   }
   strategy.finish?.();
 }

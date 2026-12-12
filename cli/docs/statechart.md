@@ -4,7 +4,7 @@ Run examples from the CLI root.
 
 # Statechart CLI
 
-Build: `statechart-cli-1b9ffdc136fc5088277a`; bundled ELK: `0.12.1`.
+Build: `statechart-cli-fbd9207f1a961afecb90`; bundled ELK: `0.12.1`.
 
 Use `statechart-convert.mjs` with `statechart.schema.json` to generate flat FSM
 diagrams. Input is Statechart JSON or the documented `stateDiagram-v2` subset;

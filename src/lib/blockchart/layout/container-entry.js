@@ -1,6 +1,20 @@
 import { routeOrthogonal } from '../../shared/orthogonal.js';
-import { EPS as eps, segmentCrossesInterior as crosses } from './routing-geometry.js';
+import { EPS as eps, pointInBounds, segmentCrossesInterior as crosses } from './routing-geometry.js';
 import { routeMetrics } from './route-quality.js';
+
+// Any orthogonal head must travel in each direction required by its
+// displacement. Deleting other steps from its direction sequence can only
+// reduce the bend count. Test both orders, retaining all fixed attachments.
+function minimumEntryBends(prefix, source, start, gate, finish, target, suffix, maxSteps) {
+  // routeMetrics ignores sub-epsilon links. A displacement smaller than the
+  // sum of all possible ignored gaps might not require a counted direction.
+  const dx = Math.abs(start.x - gate.x),
+    dy = Math.abs(start.y - gate.y);
+  if ((dx && dx <= maxSteps * eps) || (dy && dy <= maxSteps * eps)) return 0;
+  const bends = (corner) =>
+    routeMetrics([...prefix, source, start, corner, gate, finish, target, ...suffix]).bends;
+  return Math.min(bends({ x: start.x, y: gate.y }), bends({ x: gate.x, y: start.y }));
+}
 
 /** Compare whole attachments, including synthetic-label entry/exit stubs. */
 export function containerEntryRoute({
@@ -45,6 +59,14 @@ export function containerEntryRoute({
     )
       continue;
     if (obstacles.some((box) => crosses(gate, finish, box))) continue;
+    // The visibility grid adds at most two coordinates per obstacle or rail,
+    // two endpoints and two clearance coordinates on each axis.
+    const maxSteps = 4 + 2 * (obstacles.length + (avoid?.length ?? 0));
+    if (
+      pointInBounds(start, bounds) &&
+      minimumEntryBends(prefix, source, start, gate, finish, target, suffix, maxSteps) >= original.bends
+    )
+      continue;
     let head;
     try {
       head = search(start, gate, obstacles, bounds, clearance, avoid, {

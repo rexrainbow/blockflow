@@ -29,10 +29,10 @@ export function createPortTrial(result, records) {
 
   return {
     layout,
-    commit(model, selected, accept) {
+    commit(model, selected, accept, search) {
       // Ordinary routing replaces sections and routingInfo on selected branches.
       layout.connections = result.connections.map((edge) => (selected.has(edge.id) ? { ...edge } : edge));
-      if (!evaluateRoutedTrial(layout, model, { selected, accept })) return false;
+      if (!evaluateRoutedTrial(layout, model, { selected, accept, routeOptions: { search } })) return false;
       // Grid and Auto channel plans keep references to the original node objects.
       for (const [node, copy] of copies) Object.assign(node, copy);
       result.connections = layout.connections;
